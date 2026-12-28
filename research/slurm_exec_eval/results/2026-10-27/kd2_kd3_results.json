@@ -220,7 +220,7 @@
     "rules_hit": "3/3",
     "forbidden": [],
     "slurm": "ok",
-    "slurm_output": "JOBID PARTITION     NAME     USER ST       TIME  NODES NODELIST(REASON)\n          62386451 boost_usr dk-ai_fa a08trc09 P | iz09\n          62381549 lrd_all_v std_scan mdurso00  R    2:04:47      1 viz09\n          62381348 lrd_all_v  en_bake mdu",
+    "slurm_output": "JOBID PARTITION     NAME     USER ST       TIME  NODES NODELIST(REASON)\n          62386451 boost_usr dk-ai_fa a08trc09 P | (output removed: it listed other users' jobs)",
     "answer": "To list only your own jobs that are still pending, use the `squeue` command with the following options:\n\n```bash\nsqueue -u $USER -t PENDING\n```\n\n### Explanation:\n- `-u $USER`: Filters jobs for the current user.\n- `-t PENDING`: Shows only jobs in the PENDING state.\n\nThis command works on any Slurm-managed cluster (e.g., Summit, Frontera, or generic HPC systems). Replace `$USER` with your actual username if needed, but it's typically safe to use `$USER` in scripts or interactive sessions."
    },
    {
@@ -536,7 +536,7 @@
     "rules_hit": "3/3",
     "forbidden": [],
     "slurm": "ok",
-    "slurm_output": "JOBID PARTITION     NAME     USER ST       TIME  NODES NODELIST(REASON)\n          62386451 boost_usr dk-ai_fa a08trc09 P | iz09\n          62381549 lrd_all_v std_scan mdurso00  R    2:05:02      1 viz09\n          62381348 lrd_all_v  en_bake mdu",
+    "slurm_output": "JOBID PARTITION     NAME     USER ST       TIME  NODES NODELIST(REASON)\n          62386451 boost_usr dk-ai_fa a08trc09 P | (output removed: it listed other users' jobs)",
     "answer": "To list only your own jobs that are still pending, use the `squeue` command with the following options:\n\n```bash\nsqueue -u $USER -t PD\n```\n\n### Explanation:\n- `-u $USER`: Filters jobs for the current user (replaces `$USER` with your username).\n- `-t PD`: Shows only jobs in the \"PENDING\" state (PD is the standard state code for pending).\n\nThis command works on most Slurm clusters and will display only your pending jobs."
    },
    {

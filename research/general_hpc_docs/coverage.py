@@ -71,6 +71,9 @@ def scan_archive(name, adir, tax, tax_sha, out, workers):
     cache = out / f"doc_leaves_{name}.jsonl"
     done = {}
     if cache.exists():
+        text = cache.read_text()
+        if text and not text.endswith("\n"):  # cut off by a killed run
+            cache.write_text(text[:text.rfind("\n") + 1])
         for line in open(cache):
             r = json.loads(line)
             if r.get("taxonomy_sha256") == tax_sha:
@@ -161,7 +164,7 @@ def main():
         name, g = spec.split("=", 1)
         qnames.append(name)
         files = sorted(glob.glob(g))
-        sig = hashlib.sha256(json.dumps([hashlib.sha256(raw).hexdigest()] + [(f, Path(f).stat().st_size, Path(f).stat().st_mtime) for f in files]).encode()).hexdigest()
+        sig = hashlib.sha256(json.dumps([hashlib.sha256(raw).hexdigest(), sorted(doc_url.items())] + [(f, Path(f).stat().st_size, Path(f).stat().st_mtime) for f in files]).encode()).hexdigest()
         cache = out / f"qa_leaves_{name}.json"
         if cache.exists() and json.load(open(cache)).get("signature") == sig:
             c = json.load(open(cache))

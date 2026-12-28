@@ -96,12 +96,6 @@ def text_key(text):
     return re.sub(r'\s+', ' ', text.lower())[:1500]
 
 
-def url_key(url):
-    p = urlparse(url.strip())
-    host = p.netloc.lower().removeprefix('www.')
-    return host + p.path.rstrip('/') + ('?' + p.query if p.query else '')
-
-
 module = ast.parse((REPO / 'src/distillkit/seeds.py').read_text())
 function = next(n for n in module.body if isinstance(n, ast.FunctionDef) and n.name == 'chunk_text')
 namespace = {}
@@ -158,7 +152,19 @@ NAMES = {
     'it4i_karolina_gaps': 'IT4I Karolina', 'vega_docs': 'Vega (IZUM)', 'deucalion_docs': 'Deucalion (MACC)',
     'cran_hpc_task_view': 'the CRAN HPC task view'}
 
-excluded = {url_key(u) for u in EXCLUDE.read_text().split() if u.strip()}
+# Held-out families of the evaluation sets, left out as whole sites (the same list as research/rag65/build_general_index.py).
+# Before Dec 28 only listed URLs were excluded, and batches v5 and v7 took in Aalto and Open MPI pages.
+HELD_OUT = ('scicomp.aalto.fi', 'aaltoscicomp.github.io', 'github.com/aaltoscicomp', 'githubusercontent.com/aaltoscicomp',
+            'open-mpi.org', 'github.com/open-mpi/ompi', 'githubusercontent.com/open-mpi/ompi',
+            'github.com/nvidia/cuda-samples', 'githubusercontent.com/nvidia/cuda-samples')
+
+
+def loose(url):
+    """Scheme, www., query, fragment, /index.html and case do not matter."""
+    return re.sub(r'^https?://(www\.)?', '', url.strip().split('#')[0].split('?')[0]).rstrip('/').lower().replace('/index.html', '')
+
+
+excluded = {loose(u) for u in EXCLUDE.read_text().split() if u.strip()}
 SKIP_PATH = ('/news', '/changelog', '/legal', '/privacy', '/cookie', '/events', '/blog', '/press', '/vacanc', '/jobs')
 EXCLUDE_SUBSTR = ('/pgi-compilers/',)  # old PGI compiler PDFs (superseded by the NVIDIA HPC SDK)
 CC_BY_SOURCES = {'lumi_docs', 'lumi_training', 'csc_docs'}  # prepare_factory_v1 rules, kept for consistency
@@ -220,13 +226,17 @@ for ARCHIVE, r in manifest_rows:
     if any(s in url for s in EXCLUDE_SUBSTR) or any(s in r['url'] for s in EXCLUDE_SUBSTR):
         skipped['excluded_pgi_compilers'] += 1
         continue
-    if url_key(url) in excluded or url_key(r['url']) in excluded:
+    if loose(url) in excluded or loose(r['url']) in excluded:
         skipped['excluded_eval_url'] += 1
+        continue
+    if any(h in loose(u) for h in HELD_OUT for u in (url, r['url'])):
+        skipped['excluded_heldout_family'] += 1
         continue
     if host == 'slurm.schedmd.com':
         skipped['excluded_slurm_schedmd'] += 1
         continue
-    if any(s in url.lower() for s in SKIP_PATH):
+    # /jobs is a careers page, except on documentation sites (docs.nersc.gov/jobs/examples/)
+    if any(s in url.lower() for s in SKIP_PATH if s != '/jobs' or not host.startswith('docs.')):
         skipped['excluded_news_like_path'] += 1
         continue
     if not (r.get('language') or 'en').lower().startswith('en'):

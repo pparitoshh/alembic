@@ -65,6 +65,8 @@ with ThreadPoolExecutor(64) as pool:
         if dest.exists():
             continue
         got = [(rid, res) for rid, res in pool.map(score, chunk) if res is not None]
+        if not got:
+            continue  # every row of this chunk is longer than MAX_LEN
         ids = np.concatenate([res[0] for _, res in got])
         lps = np.concatenate([res[1] for _, res in got])
         offsets = np.cumsum([0] + [len(res[0]) for _, res in got])

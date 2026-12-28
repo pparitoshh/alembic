@@ -40,8 +40,8 @@ name a wrong partition: add that site's user guide with `--add FILE` or in the w
 
 | What | Where | Result |
 |---|---|---|
-| **ClusterPilot-4B 1.3** (what `--setup` installs) | [hpc-assistant-qwen3-4b](https://huggingface.co/VaibhavKKM/hpc-assistant-qwen3-4b) | Slurm 0.933, mean 0.847; 21/30 real-Slurm tasks |
-| ClusterPilot-4B Agent | branch [`agent-r49e`](https://huggingface.co/VaibhavKKM/hpc-assistant-qwen3-4b/tree/agent-r49e) | 10/10 held-out tasks on Leonardo |
+| **ClusterPilot-4B 1.3** (what `--setup` installs) | [hpc-assistant-qwen3-4b](https://huggingface.co/VaibhavKKM/hpc-assistant-qwen3-4b) | Slurm 0.933, mean 0.847; 21/30 real-Slurm tasks ([grader was too strict](research/slurm_exec_eval/README.md)) |
+| ClusterPilot-4B Agent | branch [`agent-r49e`](https://huggingface.co/VaibhavKKM/hpc-assistant-qwen3-4b/tree/agent-r49e) | 10/10 smoke tasks on Leonardo (similar to its training tasks) |
 | Earlier 4B releases | branches [`v1.2`](https://huggingface.co/VaibhavKKM/hpc-assistant-qwen3-4b/tree/v1.2), [`v1.1`](https://huggingface.co/VaibhavKKM/hpc-assistant-qwen3-4b/tree/v1.1), [`v1.0`](https://huggingface.co/VaibhavKKM/hpc-assistant-qwen3-4b/tree/v1.0) | mean 0.837, 0.815, 0.810 |
 | Qwen3-8B student, with thinking | [hpc-assistant-qwen3-8b](https://huggingface.co/VaibhavKKM/hpc-assistant-qwen3-8b) | 0.912 with thinking, 0.866 without; 4B 1.3 scores 0.861 on the same sets. Tool calling and agent mode not tested |
 | Questions and answers | [hpc-assistant-qa](https://huggingface.co/datasets/VaibhavKKM/hpc-assistant-qa) | 136,300 verified pairs, plus a separate `sharealike` configuration |

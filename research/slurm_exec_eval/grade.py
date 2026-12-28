@@ -3,11 +3,11 @@
 Each answer gets two checks:
   rules  - every required pattern of the task is in the answer's code, no forbidden pattern (e.g. --array=1-10:3)
            in the fenced code the user would run (prose may mention the wrong form while explaining it);
-  slurm  - the answer is run as-is against the real scheduler: scripts and #SBATCH lines through `sbatch --test-only`,
-           srun lines through `srun --test-only`, job-control and query commands (scontrol, sacct, squeue, sinfo,
+  slurm  - the fenced code (the prose's `inline code` only if no fenced line can be run) is run as-is against the real
+           scheduler: scripts and #SBATCH lines through `sbatch --test-only`, srun lines through `srun --test-only`, job-control and query commands (scontrol, sacct, squeue, sinfo,
            seff) against a held fixture array job this script submits; scancel is graded by the rules only (held, so they never run), job ids in the task
            replaced by the fixture's. Only allow-listed Slurm commands run; anything with pipes, redirects or command
-           substitution is not executed.
+           substitution is not executed. The output of accepted queries is not stored: it lists other users' jobs.
 Rating: correct = rules pass and Slurm accepts it (or the cluster's own policy refuses an otherwise valid command);
 partly correct = rules pass but Slurm rejects it, or at least half of the rules pass; wrong = otherwise.
 
@@ -52,6 +52,12 @@ def submit(*args):
     return m.group(1)
 
 
+tasks = [json.loads(l) for l in open(tasks_f)]
+for f in sorted(glob.glob(os.path.join(ans_dir, '*.jsonl'))):  # a partial file would be scored as wrong answers
+    missing = sorted({t['id'] for t in tasks} - {json.loads(l)['id'] for l in open(f) if l.strip()})
+    if missing:
+        raise SystemExit(f'{f}: no answer for tasks {missing}; run answer_tasks.py again')
+
 # fixture: one held 2-task array job that never starts (the serial QoS counts array tasks against its 2-submitted-jobs
 # limit); every task's job id points at it, which also covers the array throttle; cancelled at the end
 FIX = submit('-J', 'fixture', '--array=1-2%1')
@@ -68,6 +74,10 @@ def code_of(answer):
     return '\n'.join(blocks + inline) if (blocks or inline) else answer
 
 
+def fenced_of(answer):
+    return '\n'.join(re.findall(r'```[a-zA-Z]*\n(.*?)```', answer, re.S))
+
+
 def sub_ids(cmd):
     return re.sub(r'\b(55|77|88|99|1234|321|500|42|999)\b', lambda m: JOBMAP[m.group(1)], cmd)
 
@@ -78,7 +88,10 @@ def test_script(text, gpu=False):
         text = '#!/bin/bash\n' + text
     open(path, 'w').write(text + '\nhostname\n')
     extra = ['-p', GPART, '-q', GQOS] if gpu else ['-p', PART]
-    rc, o = sh(['sbatch', '--test-only', '-A', ACC, *extra, path])
+    try:
+        rc, o = sh(['sbatch', '--test-only', '-A', ACC, *extra, path])
+    except subprocess.TimeoutExpired:
+        return 'policy', 'timeout (slow scheduler; not counted)'
     return ('ok' if 'to start at' in o else 'policy' if POLICY.search(o) else 'rejected'), o[-300:]
 
 
@@ -87,7 +100,14 @@ def run_command(line):
     if not line or line.split()[0] not in ALLOWED or re.search(r'[|><;`]|\$\(', line):
         return None
     cmd = os.path.expandvars(sub_ids(line))  # $USER, $HOME as a shell would expand them
-    toks = shlex.split(cmd)
+    try:
+        toks = shlex.split(cmd)
+    except ValueError as e:  # an open quote
+        return 'rejected', f'not a complete command: {e}'
+    if len(toks) == 1 and toks[0] in ('sbatch', 'srun', 'scontrol', 'scancel', 'seff'):
+        return None  # only the name of the command
+    if toks[0] == 'scontrol' and toks[1:2] != ['show'] and not re.search(r'(?<!\d)%s(?!\d)' % FIX, cmd):
+        return 'rejected', "scontrol on a job that is not the task's (not run)"
     if toks[0] == 'sbatch':
         toks = ['sbatch', '--test-only', '-A', ACC, '-p', PART] + toks[1:]
     elif toks[0] == 'srun':
@@ -101,12 +121,27 @@ def run_command(line):
     except FileNotFoundError:
         return 'policy', f'{toks[0]} is not installed on this cluster'
     if rc == 0 and not re.search(r'(?i)\b(error|invalid|unrecognized)\b', o):
-        return 'ok', o[-300:]
+        return 'ok', o[-300:] if toks[0] in ('sbatch', 'srun') else f'{toks[0]} accepted (output not stored)'
     return ('policy' if POLICY.search(o) else 'rejected'), o[-300:]
 
 
+NOTHING = ('no #SBATCH line', 'no OMP_NUM_THREADS line', 'no runnable Slurm command')
+
+
 def execute(task, code):
+    # What the user would run is the fenced code. Prose names commands (`sbatch`, `scontrol update`) without meaning them
+    # to be run: until Dec 28 those were run too, and one rejected fragment marked a correct answer down.
+    fenced = fenced_of(task['_answer'])
+    if fenced:
+        result = _execute(task, fenced)
+        if result[1] not in NOTHING:
+            return result
+    return _execute(task, code)
+
+
+def _execute(task, code):
     k = task['kind']
+    code = re.sub(r'\\\n\s*', ' ', code)  # a command continued on the next line
     if k == 'script':
         block = next((b for b in re.findall(r'```[a-zA-Z]*\n(.*?)```', task['_answer'], re.S) if '#SBATCH' in b), None)
         return test_script(block) if block else ('rejected', 'no script block')
@@ -116,10 +151,11 @@ def execute(task, code):
             return 'rejected', 'no #SBATCH line'
         return test_script('\n'.join(dict.fromkeys(lines)), gpu=task['id'] == 17)
     if task['id'] == 29:
-        line = next((l.strip() for l in code.splitlines() if 'OMP_NUM_THREADS=' in l), '')
-        if not line or re.search(r'[|><;`]|\$\(', line.replace('$SLURM_CPUS_PER_TASK', '')):
+        # only the assignment runs, never the rest of the line (`OMP_NUM_THREADS=... srun ./app` would start a job)
+        value = re.search(r'\bOMP_NUM_THREADS=(["\']?\$\{?\w+(?::-\w+)?\}?["\']?|\d+)(?=\s|$)', code)
+        if not value:
             return 'rejected', 'no OMP_NUM_THREADS line'
-        rc, o = sh(['bash', '-c', f'SLURM_CPUS_PER_TASK=4; {line}; echo $OMP_NUM_THREADS'])
+        rc, o = sh(['bash', '-c', f'SLURM_CPUS_PER_TASK=4; OMP_NUM_THREADS={value.group(1)}; echo $OMP_NUM_THREADS'])
         return ('ok' if o.strip().endswith('4') else 'rejected'), o[-200:]
     results = [r for r in (run_command(l) for l in code.splitlines()) if r]
     if not results:
@@ -141,7 +177,6 @@ def wilson(c, n, z=1.959964):
     return m - h, m + h
 
 
-tasks = [json.loads(l) for l in open(tasks_f)]
 report = {}
 try:
     for f in sorted(glob.glob(os.path.join(ans_dir, '*.jsonl'))):

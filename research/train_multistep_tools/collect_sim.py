@@ -32,6 +32,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "src"))
 from distillkit.assistant import SYSTEM_PROMPT  # noqa: E402
+from distillkit.io import JsonlAppender  # noqa: E402
 from distillkit.slurm_live import SlurmLive, _looks_like_path, _secs, openai_tools  # noqa: E402
 from distillkit.tools import ToolError  # noqa: E402
 
@@ -39,6 +40,18 @@ MAX_CALLS = 6
 FIXTURES = (None, "running", "pending", "completed", "failed_oom", "failed_time", "failed_error")
 NOW = "2026-10-28T11:20:00"
 QUEUED = ("PENDING", "RUNNING")
+SHORT = {"PD": "PENDING", "R": "RUNNING", "CA": "CANCELLED", "CD": "COMPLETED", "F": "FAILED", "TO": "TIMEOUT",
+         "OOM": "OUT_OF_MEMORY"}
+
+
+def wanted_states(argv, *flags):
+    """The states of a -t/-s/--state option (short or long names, comma-separated); None = no option."""
+    for i, a in enumerate(argv):
+        for f in flags:
+            v = argv[i + 1] if a == f and i + 1 < len(argv) else a[len(f) + 1:] if a.startswith(f + "=") else None
+            if v:
+                return {SHORT.get(s.strip().upper(), s.strip().upper()) for s in v.split(",")}
+    return None
 
 # ---- cluster facts ---------------------------------------------------------------------------------------------
 CLUSTERS = {
@@ -291,12 +304,10 @@ class SimSlurm(SlurmLive):
             return 0, self.w["user"] + "\n", ""
         cmd = argv[0] if argv else ""
         if cmd == "squeue":
-            jobs = self._queued()
+            states = wanted_states(argv, "-t", "--states", "--state") or set(QUEUED)
+            jobs = [j for j in self.w["jobs"].values() if "ALL" in states or j["state"] in states]
             if "-j" in argv:
-                j = self._job(argv[argv.index("-j") + 1])
-                jobs = [j] if j and j["state"] in QUEUED else []
-            if "-t" in argv:
-                jobs = [j for j in jobs if j["state"] == argv[argv.index("-t") + 1].upper()]
+                jobs = [j for j in jobs if j is self._job(argv[argv.index("-j") + 1])]
             if argv[-1] == "%T":
                 return 0, "".join(j["state"] + "\n" for j in jobs), ""
             if argv[-1] == "%i":
@@ -320,6 +331,8 @@ class SimSlurm(SlurmLive):
             jobs = list(self.w["jobs"].values())
             if "-j" in argv:
                 jobs = [j for j in jobs if j["job_id"] in argv[argv.index("-j") + 1].split(",")]
+            if states := wanted_states(argv, "-s", "--state"):
+                jobs = [j for j in jobs if j["state"] in states]
             for j in jobs:
                 out += (f"{j['job_id']:<12} {j['name'][:10]:>10} {j['partition'][:10]:>10} {self.w['account'][:10]:>10} "
                         f"{j['cpus']:>10} {j['state'][:10]:>10} {j['exit_code']:>8} \n")
@@ -725,6 +738,8 @@ def done_ids(out_path):
     for line in p.read_text(encoding="utf-8").splitlines():
         try:
             r = json.loads(line)
+            if r.get("error") and not r.get("capped"):
+                continue  # the model server failed: ask again
             ids.add((r["id"], r.get("sample", 0)))  # old rows without a sample count as sample 0
         except (ValueError, KeyError):
             continue  # a line cut by a killed run
@@ -734,6 +749,7 @@ def done_ids(out_path):
 def collect(client, model, tasks, out_path, concurrency=8, limit=None, samples=1, temperature=0):
     """Run the tasks not yet in out_path, one row per task and sample; append rows in the (task, sample) order.
     Returns the number of new rows."""
+    JsonlAppender(out_path).repair()  # a line cut by a killed run: the next row must not be glued onto it
     done = done_ids(out_path)
     todo = [(s, t) for t in tasks for s in range(samples) if (t["id"], s) not in done]
     if limit is not None:
@@ -749,6 +765,8 @@ def collect(client, model, tasks, out_path, concurrency=8, limit=None, samples=1
 
     with ThreadPoolExecutor(max(1, concurrency)) as ex:
         rows = list(ex.map(one, todo))
+    if failed := sum(bool(r["error"]) and not r["capped"] for r in rows):
+        print(f"{failed} of {len(rows)} trajectories failed (model server); run again to collect them", file=sys.stderr)
     return len(rows)
 
 

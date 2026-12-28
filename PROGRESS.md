@@ -41,6 +41,18 @@ where noted.
 - **Live try on a Mac:** the published 4B 1.3 (Q4_K_M) on llama-server with stand-in Slurm commands: a documentation
   question, the queue, free GPUs, a refused cancel and an action without approval were handled correctly. Asked about
   JUPITER, the app showed the "not covered" note, but the model still guessed a partition name.
+- **Data and training tools:** answers cut off at the token limit are rejected; Slurm times and accounts in cluster files
+  stay text (`12:00:00` became 43200); a question file with U+2028 no longer stops the held-out split.
+- **Research tools** (`tests/test_research_tools.py`): the real-Slurm grader ran command names from the prose and marked right
+  answers down; the trajectory verifier accepted "cancelled" when Slurm had refused; the simulator, crawler, task bank and
+  several resumable scripts lost or damaged rows; batch v11's builder now leaves out the held-out sites as a whole.
+- **Release scripts** (`curiosity_b300`, `curiosity_pipeline`; tried with stand-in programs): a cut-off GGUF counted as
+  finished; a repeated push skipped a version; an incomplete judge run still gave a result; internal run names and paths went
+  into the published JSON files; the card said 200 Slurm questions where the evaluation uses 146.
+- **Known problems with published numbers (nothing recomputed):** 21/30 real-Slurm tasks is probably too low
+  (`research/slurm_exec_eval/README.md`); training batches v5 and v7 hold Aalto and Open MPI pages, so round 15 is not clean on
+  those held-out questions; the 10 agent smoke tasks are close to the agent's training tasks;
+  `data/eval/dev_v3/validate_release.py` fails since `evaluate.py` changed on Oct 28.
 - **Not checked:** training on a GPU, a real cluster, and the installation through Ollama.
 
 ### 2026-11-10: Hugging Face: 8B model released, cards updated

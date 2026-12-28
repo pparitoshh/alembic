@@ -43,3 +43,13 @@ Slurm's output for every answer are in `results/2026-10-26/`. Still wrong for mo
 
 1.3 was answered on Leonardo (`answer_leonardo.sbatch`), 1.2 and `kd3` on Curiosity (`../curiosity_b300/slurm_exec_answers.sh`).
 The differences between versions are one task and within the Wilson intervals. Files: `results/2026-10-27/`.
+
+## Known problem of these scores (found Dec 28)
+
+Until Dec 28 the grader also ran `inline code` from the explanation. An answer with the right command in a code block
+was marked down when the prose named a bare `sbatch` or `scontrol update`, which Slurm refuses. For 1.3 this touches
+tasks 3, 15, 19, 23 and 27, so 21/30 is probably too low, and the other rows are affected too. `grade.py` now runs only the
+fenced code when there is any. The tables above are the old grading: new numbers need a rerun on a cluster.
+
+The stored Slurm output of some answers listed other users' jobs. It is removed from the result files, and the grader no
+longer stores the output of accepted queries. Ratings and counts are unchanged.
