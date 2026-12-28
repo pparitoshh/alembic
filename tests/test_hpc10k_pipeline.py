@@ -144,3 +144,9 @@ def test_source_list_is_pinned_and_excludes_heldout_pages():
     assert all(s["license"] in {"GPL-2.0", "CC-BY-4.0"} for s in spec["sources"])
     assert all("/slurm-26-05-4-1/" in u for u in urls if "SchedMD" in u)
     assert not any(k in u for u in urls for k in ("job_array", "preempt", "21-array", "aalto"))
+
+
+def test_html_main_region_ends_after_tags_that_never_close():
+    from distillkit.fetch_sources import html_to_markdown
+    page = '<main><p>one<br>two</p><img src="x"><hr></main><div>Related pages</div>'
+    assert 'one' in html_to_markdown(page) and 'Related pages' not in html_to_markdown(page)

@@ -1,6 +1,7 @@
 """Win rate vs closed-book base per arm and slice, mean over seeds, question bootstrap, absolute checks."""
 from collections import defaultdict
 import json
+import os
 import random
 import re
 import sys
@@ -21,8 +22,10 @@ for p in judged.glob('*.jsonl'):
         else:
             scores[(label, arm)][r['id']] = (S[v[0]] + R[v[1]]) / 2
 expected = {'v2': 66, 'v3': 200, 'd1': 106}
+if os.environ.get('EVAL_DIR'):  # the reviewed sets, as in judge.py (v3 has 146 questions there)
+    expected = {k: sum(1 for x in open(os.path.join(os.environ['EVAL_DIR'], k + '.jsonl')) if x.strip()) for k in expected}
 flags = load_flags(None)
-report = {'judge': 'openai/gpt-oss-20b, both orders, vs closed-book Qwen3-4B-Instruct-2507',
+report = {'judge': os.environ.get('JUDGE_MODEL', 'openai/gpt-oss-20b') + ', both orders, vs closed-book Qwen3-4B-Instruct-2507',
           'document_assisted_arms_are_labelled_rag': True, 'arms': {}, 'seed_means': {}}
 for (label, arm), per in sorted(scores.items()):
     complete = len(per) == expected[label] and not invalid[(label, arm)]

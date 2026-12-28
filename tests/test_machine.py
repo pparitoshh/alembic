@@ -28,3 +28,8 @@ def test_collect_records_no_hostname():
     m = collect()
     assert platform.node() not in json.dumps(m)  # reports are committed to a public repo
     assert "| CPU |" in markdown(m)
+
+
+def test_parse_lscpu_with_unknown_values():
+    c = parse_lscpu("CPU(s): 8\nCore(s) per socket: -\nSocket(s): -\nCPU max MHz: -\n")  # ARM and virtual machines
+    assert c["physical_cores"] is None and c["logical_cpus"] == 8 and c["max_mhz"] is None

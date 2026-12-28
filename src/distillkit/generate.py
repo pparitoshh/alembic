@@ -293,6 +293,8 @@ def _tool_trace(teacher, cfg, chunk, question, gold, *, policy=None, audit=None)
         if not c.tool_calls:
             convo.append({"role": "assistant", "content": c.content})
             audit.update(model_final_answer=c.content, user_response=c.content, response_origin='teacher')
+            if getattr(c, 'finish_reason', None) == 'length':
+                audit['finish_reason'] = 'length'
             return convo
         calls = [_record_call(tc) for tc in c.tool_calls]
         convo.append({"role": "assistant", "content": c.content, "tool_calls": calls})
@@ -547,6 +549,8 @@ def run(cfg: Config) -> Path:
 
     out = JsonlAppender(run_dir / "generated.jsonl")
     lp_out = JsonlAppender(run_dir / "teacher_logprobs.jsonl.gz") if cfg.teacher.top_logprobs else None
+    if lp_out:  # a gzip member cut off by a kill would make every row appended after it unreadable
+        lp_out.repair()
     done_a = {r["id"] for r in out.existing()}
     answer_jobs = [(q, k) for q in questions for k in range(gcfg.answers_per_question) if f"{q['id']}/s{k}" not in done_a]
     print(f"[generate] {gcfg.answers_per_question} answers per question; {len(answer_jobs)} to go")
@@ -564,6 +568,8 @@ def run(cfg: Config) -> Path:
             msgs = [{"role": "system", "content": _system_version(A_SYSTEM, q) + gold_prose}, {"role": "user", "content": A_PROMPT.format(chunk=q["text"], question=q["question"])}]
             c = teacher.complete(msgs, top_logprobs=cfg.teacher.top_logprobs)
             row = {**head, **prose_row(meta, q["question"], c.content), **tail}
+            if getattr(c, 'finish_reason', None) == 'length':
+                row['finish_reason'] = 'length'  # cut off at teacher.max_tokens: verify rejects it
             if lp_out and c.logprobs:
                 lp_out.append({"id": row["id"], **c.logprobs})  # written first: a row never lacks its logprobs
         else:
@@ -573,6 +579,8 @@ def run(cfg: Config) -> Path:
             audit = {}
             convo = tool_trace(teacher, cfg, q["text"], q["question"], gold_trace, tool_policy=policy, audit=audit)
             row = {**head, **meta, "question": q["question"], "messages": convo, "tools": SCHEMAS, **tail}
+            if 'finish_reason' in audit:
+                row['finish_reason'] = audit['finish_reason']
             if policy:
                 row.update(tool_policy=policy.as_dict(), runtime_audit=audit, workflow_version=WORKFLOW_VERSION,
                            source_sha256=hashlib.sha256(q['text'].encode()).hexdigest(), source_kind='chunk')

@@ -21,4 +21,5 @@ if sys.argv[1] not in s['queued'] and sys.argv[1] not in s['results']:
 PY
 echo "$(date -u +%FT%TZ) side $SLURM_JOB_ID on $(hostname): start $n" >> $HOME/cp/logs/tasks.log
 TASK=$n bash $t > $HOME/cp/logs/$n.log 2>&1
-echo "$(date -u +%FT%TZ) side $SLURM_JOB_ID: end $n rc=$?" >> $HOME/cp/logs/tasks.log
+rc=$?  # before the next command: $(date) in the line below would replace it
+echo "$(date -u +%FT%TZ) side $SLURM_JOB_ID: end $n rc=$rc" >> $HOME/cp/logs/tasks.log

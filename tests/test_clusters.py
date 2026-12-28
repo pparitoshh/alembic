@@ -47,3 +47,10 @@ def test_unknown_cluster_lists_the_known_names(tmp_path):
     path = write(tmp_path, VALID)
     with pytest.raises(ToolError, match="c1, c2"):
         get_cluster("nope", path)
+
+
+def test_unquoted_times_and_numbers_stay_as_written(tmp_path):
+    """YAML 1.1 reads 12:00:00 as 43200, and sbatch --time=43200 asks for 30 days."""
+    text = ("clusters:\n  c1:\n    ssh: c1\n    defaults:\n      time: 12:00:00\n      account: 0123\n"
+            "      reservation: null\n")
+    assert get_cluster("c1", write(tmp_path, text))["defaults"] == {"time": "12:00:00", "account": "0123", "reservation": None}

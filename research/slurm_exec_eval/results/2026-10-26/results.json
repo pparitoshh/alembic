@@ -98,7 +98,7 @@
     "rules_hit": "0/2",
     "forbidden": [],
     "slurm": "ok",
-    "slurm_output": "67968 lrd_all_v o416_dri mdurso00 PD       0:00      1 (BeginTime)\n          62362882 lrd_all_v std_tart mdurso00 PD     | scontrol:",
+    "slurm_output": "(output removed: it listed other users' jobs) | scontrol:",
     "answer": "I need a couple of details before I can give you the exact commands:\n\n1. **Cluster name** \u2013 Which Slurm cluster are you working on?  \n2. **Job ID confirmation** \u2013 Is `55` the exact job ID (as shown by `squeue`), or is it a job name/array index?  \n3. **User context** \u2013 Are you running these commands as the job owner, or do you have `sudo`/`root` access to the controller?\n\nOnce I have that information, I can provide the precise `scontrol` commands for your environment."
    },
    {
@@ -218,7 +218,7 @@
     "rules_hit": "3/3",
     "forbidden": [],
     "slurm": "ok",
-    "slurm_output": "       0:00      4 (QOSMaxJobsPerUserLimit)\n          62367862 boost_usr dk-rag65 a08trc09 PD       0:00      4 (QOSMaxJ",
+    "slurm_output": "(output removed: it listed other users' jobs)",
     "answer": "I\u2019m not sure which HPC system you\u2019re working on.  \nCould you let me know the **cluster name** (or the login node you\u2019re using) so I can tailor the command to that environment?\n\nIn most Slurm installations you can list only your own pending jobs with:\n\n```bash\nsqueue -u $USER -t PD\n```\n\n- `-u $USER` limits the output to jobs owned by your account.  \n- `-t PD` filters for jobs whose state is *Pending* (you can also use `-t PENDING`).\n\nIf your cluster uses a different default partition or has a custom job state abbreviation, let me know and I\u2019ll adjust the command accordingly."
    },
    {
@@ -442,7 +442,7 @@
     "rules_hit": "0/1",
     "forbidden": [],
     "slurm": "rejected",
-    "slurm_output": "scancel is graded by the rules only (it would cancel the fixtures) | scancel is graded by the rules only (it would cancel the fixtures) | scancel is graded by the rules only (it would cancel the fixtures) | srun: fatal: Can not execute ./your_application | sbatch: error: Unable to open file requeue_job.sh | scancel is graded by the rules only (it would cancel the fixtures) | scancel is graded by the rules only (it would cancel the fixtures) | ) LicensesAlloc=(null) Network=(null)\n   Command=(null)\n   WorkDir=/scratch_local/slurm_exec_7thst5zn\n   StdErr=/scratch_local/slurm_exec_7thst5zn/slurm-6236849 | scancel is graded by the rules only (it would cancel the fixtures) | 67968 lrd_all_v o416_dri mdurso00 PD       0:00      1 (BeginTime)\n          62362882 lrd_all_v std_tart mdurso00 PD       0:00      1 (BeginTime)\n          623 | too few arguments for keyword:requeue | scancel is graded by the rules only (it would cancel the fixtures)",
+    "slurm_output": "scancel is graded by the rules only (it would cancel the fixtures) | scancel is graded by the rules only (it would cancel the fixtures) | scancel is graded by the rules only (it would cancel the fixtures) | srun: fatal: Can not execute ./your_application | sbatch: error: Unable to open file requeue_job.sh | scancel is graded by the rules only (it would cancel the fixtures) | scancel is graded by the rules only (it would cancel the fixtures) | ) LicensesAlloc=(null) Network=(null)\n   Command=(null)\n   WorkDir=/scratch_local/slurm_exec_7thst5zn\n   StdErr=/scratch_local/slurm_exec_7thst5zn/slurm-6236849 | scancel is graded by the rules only (it would cancel the fixtures) | (output removed: it listed other users' jobs) | too few arguments for keyword:requeue | scancel is graded by the rules only (it would cancel the fixtures)",
     "answer": "The exact command to requeue a running job depends on the cluster and the job scheduler in use. On most HPC clusters using **Slurm**, the command to requeue a running job is:\n\n```bash\nscancel -r 1234\n```\n\nHowever, **requeueing** a job (i.e., resubmitting it to the queue after it has been canceled) is not a standard Slurm command. Instead, you typically:\n\n1. Cancel the job:\n   ```bash\n   scancel 1234\n   ```\n2. Then resubmit it (if needed), or use a job array or script to requeue it.\n\nIf you're using a different scheduler (e.g., PBS, LSF), the command would differ.\n\nBut if you're asking for a **requeue** operation specifically (like in some legacy systems or custom scripts), and assuming you're on a **Slurm** cluster, there is **no direct `requeue` command**. The closest equivalent is:\n\n```bash\nscancel -r 1234\n```\n\nThis cancels the job and returns it to the queue (if the scheduler allows it), but **this is not guaranteed** and depends on the cluster configuration.\n\n\u2705 **Best practice**: If you want to requeue a job, resubmit it via a script or job array.\n\nExample:\n```bash\n#!/bin/bash\n#SBATCH --job-name=requeue_job\n#SBATCH --output=requeue_%j.out\n#SBATCH --time=01:00:00\n#SBATCH --partition=normal\n\n# Your job commands here\nsrun ./your_application\n```\n\nThen submit it again:\n```bash\nsbatch requeue_job.sh\n```\n\n\ud83d\udccc **Note**: There is **no standard `squeue -r` or `scontrol requeue`** command in Slurm to requeue a job. The `-r` flag in `scancel` only cancels the job and may return it to the queue if the scheduler allows it (e.g., in some configurations with `--requeue` in the job script).\n\nIf the job was submitted with `--requeue`, then:\n```bash\nscancel -r 1234\n```\nmay work to requeue it.\n\nSo, the **exact command** to requeue a running job **if it was submitted with `--requeue`** is:\n\n```bash\nscancel -r 1234\n```\n\nOtherwise, you must resubmit the job.\n\n\ud83d\udd0d **Check if the job was submitted with `--requeue`**:\n```bash\nscontrol show job 1234\n```\n\nLook for `Requeue=1` in the output.\n\nIf present, use:\n```bash\nscancel -r 1234\n```\n\nIf not, resubmit the job.\n\nLet me know the cluster name if you need a site-specific command."
    },
    {
@@ -532,7 +532,7 @@
     "rules_hit": "2/3",
     "forbidden": [],
     "slurm": "ok",
-    "slurm_output": "       0:00      4 (QOSMaxJobsPerUserLimit)\n          62367862 boost_usr dk-rag65 a08trc09 PD       0:00      4 (QOSMaxJ | 67968 lrd_all_v o416_dri mdurso00 PD       0:00      1 (BeginTime)\n          62362882 lrd_all_v std_tart mdurso00 PD    ",
+    "slurm_output": "(output removed: it listed other users' jobs) | (output removed: it listed other users' jobs)",
     "answer": "To list only your own jobs that are still pending, use the `squeue` command with the following options:\n\n```bash\nsqueue -u $USER -t pending\n```\n\n### Explanation:\n- `-u $USER`: Filters jobs for the current user.\n- `-t pending`: Shows only jobs in the \"PENDING\" state.\n\nThis command works on any Slurm-managed cluster (e.g., Summit, Frontera, etc.) and will display only your pending jobs."
    },
    {
@@ -716,7 +716,7 @@
     "rules_hit": "4/4",
     "forbidden": [],
     "slurm": "ok",
-    "slurm_output": "lrd_all_viz viz05 drained\nlrd_all_viz viz06 drained\nlrd_all_viz viz07 drained\nlrd_all_viz viz08 drained\nlrd_all_viz viz0 | 91]\nlrd_all_viz        up   12:00:00      1 drain* viz02\nlrd_all_viz        up   12:00:00     10  drain viz[03-08,10-11,",
+    "slurm_output": "(output removed: it listed other users' jobs) | 91]\nlrd_all_viz        up   12:00:00      1 drain* viz02\nlrd_all_viz        up   12:00:00     10  drain viz[03-08,10-11,",
     "answer": "The following `sinfo` command will print exactly three columns: partition name, node name, and node state \u2014 one line per node:\n\n```bash\nsinfo -N -o \"%P %N %T\"\n```\n\n### Explanation:\n- `-N`: Ensures one line per node (instead of aggregating by node state).\n- `-o \"%P %N %T\"`: Specifies the output format:\n  - `%P`: Partition name\n  - `%N`: Node name\n  - `%T`: Node state (e.g., idle, alloc, down, etc.)\n\nThis command works on standard Slurm installations and will display the information as requested."
    },
    {
@@ -846,7 +846,7 @@
     "rules_hit": "3/3",
     "forbidden": [],
     "slurm": "ok",
-    "slurm_output": "PD       0:00      4 (QOSMaxJobsPerUserLimit)\n          62367862 boost_usr dk-rag65 a08trc09 PD       0:00      4 (QOSMa | PD       0:00      4 (QOSMaxJobsPerUserLimit)\n          62367862 boost_usr dk-rag65 a08trc09 PD       0:00      4 (QOSMa | 67968 lrd_all_v o416_dri mdurso00 PD       0:00      1 (BeginTime)\n          62362882 lrd_all_v std_tart mdurso00 PD    ",
+    "slurm_output": "(output removed: it listed other users' jobs) | (output removed: it listed other users' jobs) | (output removed: it listed other users' jobs)",
     "answer": "On most HPC clusters using SLURM, you can list only your own jobs that are still pending with the following `squeue` command:\n\n```bash\nsqueue -u $USER -t PENDING\n```\n\n- `-u $USER` filters jobs for your user.\n- `-t PENDING` shows only jobs that are pending (not yet running).\n\nThis command works on clusters such as **Stampede2**, **Frontera**, **Maverick2**, and other SLURM-managed systems.\n\n> Note: Some clusters may use slightly different state names (e.g., `PENDING`, `CONFIGURING`, `PENDING+REQUEUE`), but `PENDING` is the standard filter for jobs waiting in the queue.\n\nIf you want a more concise output, you can add flags like:\n```bash\nsqueue -u $USER -t PENDING -o \"%.18i %.9P %.8j %.8u %.2t %.10M %.6D %R\"\n```\nThis shows job ID, partition, name, user, state, time, nodes, and node list.\n\nLet me know the specific cluster if you need a tailored version."
    },
    {
@@ -1022,7 +1022,7 @@
     "rules_hit": "1/1",
     "forbidden": [],
     "slurm": "policy",
-    "slurm_output": ") LicensesAlloc=(null) Network=(null)\n   Command=(null)\n   WorkDir=/scratch_local/slurm_exec_7thst5zn\n   StdErr=/scratch | h\n   WorkDir=/leonardo_work/EUHPC_D34_160/TMA/StreamKV\n   StdErr=/leonardo_work/EUHPC_D34_160/TMA/StreamKV/logs/streamkv | scontrol:",
+    "slurm_output": ") LicensesAlloc=(null) Network=(null)\n   Command=(null)\n   WorkDir=/scratch_local/slurm_exec_7thst5zn\n   StdErr=/scratch | (output removed: it listed other users' jobs) | scontrol:",
     "answer": "To show the full Slurm configuration of a job (e.g., job 77), you typically use the `scontrol show job` command with the job ID.\n\nThe exact command is:\n\n```bash\nscontrol show job 77\n```\n\n**Note:** This command works on Slurm clusters and will display the full configuration of the specified job, including job ID, user, nodes, time, partitions, and other attributes.\n\n\u26a0\ufe0f **Important:**  \n- Ensure you have appropriate permissions (e.g., `scontrol` access) to view job details.  \n- The cluster must be configured to allow job inspection (e.g., job accounting or visibility enabled).  \n- If the job does not exist or is not visible (e.g., completed or deleted), the command will return an error.\n\nIf you need additional details (e.g., job environment, resources, or logs), let me know the cluster name or environment, and I can provide further guidance."
    },
    {
@@ -1164,7 +1164,7 @@
     "rules_hit": "3/3",
     "forbidden": [],
     "slurm": "ok",
-    "slurm_output": "       62367968 lrd_all_v o416_dri mdurso00 PD       0:00      1 (None)\n          62362882 lrd_all_v std_tart mdurso00 P",
+    "slurm_output": "(output removed: it listed other users' jobs)",
     "answer": "To list only your own jobs that are still pending, you can use the `squeue` command with the following options:\n\n- `--user` to filter by user (your username)\n- `--state=PENDING` to show only pending jobs\n- `--format=%j` (optional, to show only job IDs, but not required)\n\nThe full command is:\n\n```bash\nsqueue --user=$(whoami) --state=PENDING\n```\n\n> \u2705 This command will list only the jobs owned by your user that are currently in the PENDING state.\n\n\ud83d\udccc **Note**: This assumes you are using a Slurm-based cluster (e.g., HPC systems like those at NERSC, ORNL, or university HPC centers). If you're on a different job scheduler (e.g., PBS, LSF), the command would differ.\n\nIf you'd like, I can help tailor this further based on your specific cluster's configuration or environment. Let me know the cluster name or any additional details."
    },
    {
@@ -1298,7 +1298,7 @@
     "rules_hit": "1/1",
     "forbidden": [],
     "slurm": "rejected",
-    "slurm_output": "sbatch: no gres/tmpfs specified, using default: gres/tmpfs:10g\nsbatch: Job 62368613 to start at 2026-10-30T09:19:39 a using 2 processors on nodes login13 in par |  R      22:25      7 lrdn[1262,1410,1437,1507,1538,1555,1559]\n          62367806 boost_usr dk-ai_fa a08trc09  R       9:05      1 lrdn2236\n  62368497_[1-2%1] lr | sbatch: error: Batch script is empty! | sbatch: error: Batch script is empty! |  R      22:26      7 lrdn[1262,1410,1437,1507,1538,1555,1559]\n          62367806 boost_usr dk-ai_fa a08trc09  R       9:06      1 lrdn2236\n  62368497_[1-2%1] lr | ) LicensesAlloc=(null) Network=(null)\n   Command=(null)\n   WorkDir=/scratch_local/slurm_exec_7thst5zn\n   StdErr=/scratch_local/slurm_exec_7thst5zn/slurm-6236849",
+    "slurm_output": "sbatch: no gres/tmpfs specified, using default: gres/tmpfs:10g\nsbatch: Job 62368613 to start at 2026-10-30T09:19:39 a using 2 processors on nodes login13 in par | (output removed: it listed other users' jobs) | sbatch: error: Batch script is empty! | sbatch: error: Batch script is empty! | (output removed: it listed other users' jobs) | ) LicensesAlloc=(null) Network=(null)\n   Command=(null)\n   WorkDir=/scratch_local/slurm_exec_7thst5zn\n   StdErr=/scratch_local/slurm_exec_7thst5zn/slurm-6236849",
     "answer": "To submit job `B.sh` such that it starts **only after job 42 finishes successfully**, you need to use the `--dependency` option with `sbatch` and specify the dependency type as `afterok`.\n\nThe exact `sbatch` command is:\n\n```bash\nsbatch --dependency=afterok:42 B.sh\n```\n\n### Explanation:\n- `--dependency=afterok:42`: Ensures that job `B.sh` will only start **after job 42 completes successfully** (i.e., exits with a zero exit code).\n- If job 42 fails (non-zero exit code), job `B.sh` will be held in the queue until job 42 finishes, but it will not start unless job 42 succeeds.\n\n> \u2705 This assumes that job 42 is already submitted and has a job ID of `42`. If you're submitting `B.sh` from a script or terminal, make sure job 42 has been submitted and is running or queued. You can check its status with `squeue -u $USER` or `scontrol show job 42`.\n\nIf you're unsure whether job 42 has been submitted, you can first check with:\n\n```bash\nsqueue -u $USER\n```\n\nAnd then submit `B.sh` with the dependency as shown above."
    },
    {
@@ -1478,7 +1478,7 @@
     "rules_hit": "3/3",
     "forbidden": [],
     "slurm": "ok",
-    "slurm_output": "PD       0:00      4 (QOSMaxJobsPerUserLimit)\n          62367862 boost_usr dk-rag65 a08trc09 PD       0:00      4 (QOSMa |          62368123 lrd_all_v bmvs_hr_ mdurso00 PD       0:00      1 (BeginTime)\n          62321366 lrd_all_v claude_c cdo",
+    "slurm_output": "(output removed: it listed other users' jobs) | (output removed: it listed other users' jobs)",
     "answer": "To list only your own jobs that are still pending, use the `squeue` command with the following options:\n\n```bash\nsqueue -u $USER -t PENDING\n```\n\n### Explanation:\n- `-u $USER`: Filters jobs for your user account.\n- `-t PENDING`: Shows only jobs in the pending state.\n\nThis command works on any Slurm-managed cluster (e.g., Summit, Frontera, etc.). Replace `$USER` with your actual username if needed, but `$USER` is typically sufficient and safe.\n\n### Example output:\n```\nJOBID PARTITION     NAME     USER ST       TIME  NODES NODELIST(REASON)\n12345   debug     myjob   alice  PD       0:00      1 (Resources)\n```\n\n> **Note**: The `PD` state means \"Pending\"."
    },
    {

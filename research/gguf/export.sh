@@ -10,9 +10,11 @@ M=${MERGED:-$C/runs/dpo/merged_r5}  # merged HF model to convert
 O=${OUT:-$C/runs/gguf}
 mkdir -p $O
 cd $C
-[ -s $O/model-bf16.gguf ] || PYTHONPATH=$R/llama.cpp/gguf-py $VPY $R/llama.cpp/convert_hf_to_gguf.py $M --outtype bf16 --outfile $O/model-bf16.gguf
+[ -s $O/model-bf16.gguf ] || {
+    PYTHONPATH=$R/llama.cpp/gguf-py $VPY $R/llama.cpp/convert_hf_to_gguf.py $M --outtype bf16 --outfile $O/bf16.part
+    mv $O/bf16.part $O/model-bf16.gguf; }  # renamed when complete: a killed job leaves no half file that counts as done
 for q in Q8_0 Q4_K_M Q3_K_M; do
-    [ -s $O/model-$q.gguf ] || $QUANT $O/model-bf16.gguf $O/model-$q.gguf $q 4
+    [ -s $O/model-$q.gguf ] || { $QUANT $O/model-bf16.gguf $O/$q.part $q 4; mv $O/$q.part $O/model-$q.gguf; }
 done
 python3 - <<PY
 import json, os

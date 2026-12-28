@@ -10,7 +10,8 @@ Outputs in `run_dir/export/`:
 With `export.ollama_name` set, the package is created in Ollama and smoke-tested: one tool-calling
 request through Ollama's chat API must come back as a parsed `job_status` call.
 
-Every step is skipped when its output exists, so a rerun after a failure resumes. Needs a llama.cpp
+Every step is skipped when its output exists, so a rerun after a failure resumes; outputs get their final name only
+when they are complete, so a step that was killed is run again. Needs a llama.cpp
 checkout with binaries in `<llama_cpp>/bin` (the release tarball) or `<llama_cpp>/build/bin`.
 """
 
@@ -86,6 +87,19 @@ def _bin(llama_cpp: Path, name: str) -> str:
 def _run(cmd: list[str], **kwargs) -> None:
     print("[export] $", " ".join(map(str, cmd)))
     subprocess.run(list(map(str, cmd)), check=True, **kwargs)
+
+
+def _partial(target: Path) -> Path:
+    """Where a step writes until it is finished; not matched by model-*.gguf."""
+    return target.with_name("partial-" + target.name)
+
+
+def _run_to(target: Path, cmd, **kwargs) -> None:
+    """Run cmd(output path) and give the output its final name only after the command succeeded."""
+    tmp = _partial(target)
+    tmp.unlink(missing_ok=True)
+    _run(cmd(tmp), **kwargs)
+    tmp.rename(target)
 
 
 def generation_prefix(tokenizer) -> str:
@@ -172,10 +186,14 @@ def run(cfg: Config) -> Path:
 
         merged = Path(snapshot_download(cfg.student.model))  # the untrained base, straight from the HF cache
     elif not (merged / "config.json").exists():
-        merge(cfg, merged)
+        tmp = _partial(merged)  # config.json is written before the weights, so it does not prove a complete merge
+        if tmp.exists():
+            shutil.rmtree(tmp)
+        merge(cfg, tmp)
+        tmp.rename(merged)
     if not bf16.exists():
-        _run(
-            [sys.executable, llama_cpp / "convert_hf_to_gguf.py", merged, "--outtype", "bf16", "--outfile", bf16],
+        _run_to(
+            bf16, lambda tmp: [sys.executable, llama_cpp / "convert_hf_to_gguf.py", merged, "--outtype", "bf16", "--outfile", tmp],
             env={**os.environ, "PYTHONPATH": str(llama_cpp / "gguf-py")},  # the checkout's gguf-py matches its script
         )
 
@@ -184,19 +202,21 @@ def run(cfg: Config) -> Path:
     needs_imatrix = ecfg.imatrix and any(q.upper() not in _NO_IMATRIX for q in ecfg.quants)
     if needs_imatrix and not imatrix.exists():
         calib = out / "calibration.txt"
-        calib.write_text(calibration_text(cfg, tok))
-        _run([_bin(llama_cpp, "llama-imatrix"), "-m", bf16, "-f", calib, "-o", imatrix, "-c", ecfg.imatrix_ctx, "--no-ppl"])
+        calib.write_text(calibration_text(cfg, tok), encoding="utf-8")
+        _run_to(imatrix, lambda tmp: [_bin(llama_cpp, "llama-imatrix"), "-m", bf16, "-f", calib, "-o", tmp, "-c",
+                                      ecfg.imatrix_ctx, "--no-ppl"])
 
     for q in ecfg.quants:
         target = out / f"model-{q}.gguf"
         if target.exists():
             continue
         im = ["--imatrix", imatrix] if needs_imatrix and q.upper() not in _NO_IMATRIX else []
-        _run([_bin(llama_cpp, "llama-quantize"), *im, bf16, target, q])
+        _run_to(target, lambda tmp: [_bin(llama_cpp, "llama-quantize"), *im, bf16, tmp, q])
 
     first = f"model-{ecfg.quants[0]}.gguf"
     mf = out / "Modelfile"
-    mf.write_text(modelfile(first, cfg.student.system_prompt, generation_prefix(tok), ecfg.num_ctx, ecfg.sampling))
+    mf.write_text(modelfile(first, cfg.student.system_prompt, generation_prefix(tok), ecfg.num_ctx, ecfg.sampling),
+                  encoding="utf-8")
     for f in sorted(out.glob("model-*.gguf")):
         print(f"[export] {f.name}: {f.stat().st_size / 1e9:.2f} GB")
 

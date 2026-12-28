@@ -32,14 +32,21 @@ def _read(path: str) -> str:
         return ""
 
 
+def _number(text: str | None) -> float | None:
+    try:
+        return float(text or "")
+    except ValueError:  # lscpu prints "-" for what it does not know (virtual machines, ARM)
+        return None
+
+
 def parse_lscpu(text: str) -> dict:
     f = {k.strip(): v.strip() for k, _, v in (line.partition(":") for line in text.splitlines())}
-    sockets, per_socket = int(f.get("Socket(s)", 1) or 1), int(f.get("Core(s) per socket", 0) or 0)
+    sockets, per_socket = int(_number(f.get("Socket(s)")) or 1), int(_number(f.get("Core(s) per socket")) or 0)
     return {
         "model": f.get("Model name", ""),
         "physical_cores": sockets * per_socket or None,
         "logical_cpus": int(f["CPU(s)"]) if f.get("CPU(s)", "").isdigit() else os.cpu_count(),
-        "max_mhz": float(f["CPU max MHz"]) if f.get("CPU max MHz") else None,
+        "max_mhz": _number(f.get("CPU max MHz")),
         "l3_cache": f.get("L3 cache", ""),
         "avx2": "avx2" in f.get("Flags", "").split(),
         "avx512": any(x.startswith("avx512") for x in f.get("Flags", "").split()),

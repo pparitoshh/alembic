@@ -8,7 +8,7 @@ DistillKit turns a large open-weight **teacher** model into a compact **student*
 
 The demo use case is an **HPC Assistant**: Qwen3-32B distilled into a **Qwen3-4B-Instruct-2507** student (QDoRA) specialised in Slurm, CUDA, MPI and profiling, with tool calling (job status, submission, logs, GPU availability). Target: runs offline on a laptop CPU in under 4 GB of RAM, as a streaming chat assistant (≥ 8 tok/s with 2,048 tokens of context; ≤ 3 s to the first token on follow-up questions).
 
-> **Status:** working prototype, built for the [European AI Hackathon](https://www.openhackathons.org/s/siteevent/a0CUP00003yKxcX2AS/se000475) (Oct 6–29, 2026). `generate → verify → train → evaluate → export` runs end to end on a laptop (RTX 2060 6 GB), including tool-calling traces against a mock Slurm cluster and an Ollama package whose tool calls Ollama parses. Slurm scripts for Leonardo are ready; laptop speed/RAM benchmarks of the 4B are in [research/](research/README.md).
+> **Status:** built for the [European AI Hackathon](https://www.openhackathons.org/s/siteevent/a0CUP00003yKxcX2AS/se000475) (Oct 6–29, 2026). The result is published: **[ClusterPilot-4B 1.3](https://huggingface.co/VaibhavKKM/hpc-assistant-qwen3-4b)**, a larger [8B model](https://huggingface.co/VaibhavKKM/hpc-assistant-qwen3-8b) and the [training questions and answers](https://huggingface.co/datasets/VaibhavKKM/hpc-assistant-qa) (see [Models and data on Hugging Face](#models-and-data-on-hugging-face)). The pipeline `generate → verify → train → evaluate → export` runs end to end on a laptop (RTX 2060 6 GB) and on Leonardo; benchmarks are in [research/](research/README.md).
 
 ## Use ClusterPilot (the HPC assistant)
 
@@ -19,16 +19,43 @@ offline on a laptop with [Ollama](https://ollama.com) (its tests run on macOS, L
 
 ```bash
 git clone https://github.com/pparitoshh/alembic && cd alembic
+uv sync --extra assistant                        # with the PDF reader, for your own PDF manuals
 uv run clusterpilot --setup                      # model (Q8_0, 4.3 GB; --small: Q4_K_M, 2.5 GB) + docs index from Hugging Face into Ollama; rerun to update
 uv run clusterpilot "How do I run 100 array tasks, at most 10 at a time?"
+uv run clusterpilot --add my-cluster-guide.pdf   # search your own cluster's documentation too (PDF, Markdown, HTML, text)
 uv run clusterpilot --web                        # chat page on http://127.0.0.1:8765; drop your own manuals in
 uv run clusterpilot --agent --ssh <login node>   # agent mode on your cluster (or --agent on a login node)
 ```
 
 Only the model, in Ollama: `ollama pull hf.co/VaibhavKKM/hpc-assistant-qwen3-4b:Q4_K_M`. On a cluster without Ollama,
 serve the model with vLLM or llama-server and add `--openai http://127.0.0.1:PORT/v1 --model <name>`.
-Covered: Slurm in general and European systems (Leonardo, LUMI and the EuroHPC AI Factories); for other sites add
-their user guide with `--add FILE` or in the web page.
+
+**What the built-in documentation covers:** Slurm in general, LUMI, the CSC systems (Mahti, Puhti, Roihu) and a short
+note on Leonardo. The model was trained on questions from more European systems, but the published search index has no
+pages for them. For a question about another system (JUPITER, MareNostrum 5, MeluXina, Vega, ...) the app shows a note
+that the answer's site details are not checked. The model is told to give the commands that show them, but it can still
+name a wrong partition: add that site's user guide with `--add FILE` or in the web page.
+
+### Models and data on Hugging Face
+
+| What | Where | Result |
+|---|---|---|
+| **ClusterPilot-4B 1.3** (what `--setup` installs) | [hpc-assistant-qwen3-4b](https://huggingface.co/VaibhavKKM/hpc-assistant-qwen3-4b) | Slurm 0.933, mean 0.847; 21/30 real-Slurm tasks ([grader was too strict](research/slurm_exec_eval/README.md)) |
+| ClusterPilot-4B Agent | branch [`agent-r49e`](https://huggingface.co/VaibhavKKM/hpc-assistant-qwen3-4b/tree/agent-r49e) | 10/10 smoke tasks on Leonardo (similar to its training tasks) |
+| Earlier 4B releases | branches [`v1.2`](https://huggingface.co/VaibhavKKM/hpc-assistant-qwen3-4b/tree/v1.2), [`v1.1`](https://huggingface.co/VaibhavKKM/hpc-assistant-qwen3-4b/tree/v1.1), [`v1.0`](https://huggingface.co/VaibhavKKM/hpc-assistant-qwen3-4b/tree/v1.0) | mean 0.837, 0.815, 0.810 |
+| Qwen3-8B student, with thinking | [hpc-assistant-qwen3-8b](https://huggingface.co/VaibhavKKM/hpc-assistant-qwen3-8b) | 0.912 with thinking, 0.866 without; 4B 1.3 scores 0.861 on the same sets. Tool calling and agent mode not tested |
+| Questions and answers | [hpc-assistant-qa](https://huggingface.co/datasets/VaibhavKKM/hpc-assistant-qa) | 136,300 verified pairs, plus a separate `sharealike` configuration |
+| Source pages | [hpc-docs-open-corpus](https://huggingface.co/datasets/VaibhavKKM/hpc-docs-open-corpus) | 10,032 openly licensed pages, plus 798 share-alike |
+
+Scores are win rates against Qwen3-4B answering without documents (0.50 = no better), by a majority of three AI judges.
+The 4B rows use the reviewed test sets, where the 80B teacher scores 0.911 on Slurm and 0.892 on average; the 8B row
+comes from another evaluation, so compare it only with the 4B figure next to it. Details:
+[research/STATUS_DAY2_TO_DAY3.md](research/STATUS_DAY2_TO_DAY3.md). The models are for non-commercial use
+(CC-BY-NC-SA-4.0); the code in this repository is MIT.
+
+Which 4B file: **Q8_0** (4.3 GB, the default) for agent mode and best quality; **Q6_K** (3.3 GB) for Macs and GPU
+laptops; **Q4_K_M** (2.5 GB, `--small`) for machines without a GPU or with little memory. Q4_K_M loses about 7 points
+on GPU/MPI questions.
 
 ### Logging in to the cluster (agent mode)
 
@@ -144,20 +171,25 @@ The assistant has 8 Slurm tools (`src/distillkit/tools.py`): `job_status`, `list
 
 ### Live agent mode
 
-`hpc-assistant --agent --ssh <host>` runs the tools against a real Slurm cluster (`SlurmLive` in `src/distillkit/slurm_live.py`) instead of the mock, over ssh to the given login node. The agent runs at most 12 tool rounds per question; at the limit it writes a final message that names its last call. Eight tools were added here and were not in the training data:
+`hpc-assistant --agent --ssh <host>` runs the tools against a real Slurm cluster (`SlurmLive` in `src/distillkit/slurm_live.py`) instead of the mock, over ssh to the given login node. The agent runs at most 12 tool rounds per question; at the limit it writes a final message that names its last call. Eleven tools were added here and were not in the training data:
 
 | tool | command | changes the cluster |
 |---|---|---|
 | `job_script` | `scontrol write batch_script` (or `sacct --batch-script`) | no |
 | `job_usage` | `sstat` | no |
 | `job_priority` | `sprio` + `sshare` | no |
+| `account_info` | `sacctmgr` + `sshare` | no |
+| `recent_jobs` | `sacct` | no |
+| `reservation_info` | `scontrol show reservation` + `squeue` | no |
 | `update_job` | `scontrol update` (fields `TimeLimit`, `Partition`, `NumNodes`, `QOS`) | yes |
 | `hold_job` | `scontrol hold` | yes |
 | `release_job` | `scontrol release` | yes |
 | `requeue_job` | `scontrol requeue` | yes |
 | `run_readonly_command` | allowlist: `squeue`, `sinfo`, `sacct`, `sstat`, `sprio`, `sshare`, `scontrol show`, `sacctmgr show` | no |
 
-`run_readonly_command` refuses shell metacharacters and cuts the output at 8,000 characters. Actions (`submit_job` without `test_only`, `cancel_job`, `update_job`, `hold_job`, `release_job`, `requeue_job`) ask for confirmation first; `--yes` skips it; without a terminal, the agent declines them.
+`run_readonly_command` refuses shell metacharacters and cuts the output at 8,000 characters. Actions (`submit_job` without `test_only`, `cancel_job`, `update_job`, `hold_job`, `release_job`, `requeue_job`) ask for confirmation first; `--yes` skips it; without a terminal, the agent declines them. After each action the app itself prints `done`, `not done (reason)`, or, when the connection broke before Slurm answered, that the action may or may not have happened.
+
+The web page listens on `127.0.0.1` only and refuses requests that come from other websites.
 
 Point `--ssh` at a login node and ask:
 

@@ -14,6 +14,7 @@ from pathlib import Path
 
 from distillkit.checks import check_answer, load_flags
 from distillkit.config import load_config
+from distillkit.io import JsonlAppender
 from distillkit.teacher import Teacher
 
 worker, n_workers, endpoint, served, data, out = (int(sys.argv[1]), int(sys.argv[2]), sys.argv[3], sys.argv[4],
@@ -36,13 +37,7 @@ flags = load_flags()
 rows = [json.loads(line) for i, line in enumerate(open(data)) if i % n_workers == worker]
 out.mkdir(parents=True, exist_ok=True)
 dest = out / f'condensed_{worker:03d}.jsonl'
-done = set()
-if dest.exists():
-    for x in dest.read_text().splitlines():
-        try:
-            done.add(json.loads(x)['id'])
-        except (ValueError, KeyError):
-            pass
+done = {r['id'] for r in JsonlAppender(dest).existing()}  # drops a line cut off by a kill, or the next row is glued onto it
 todo = [r for r in rows if r['id'] not in done]
 print(f'worker {worker}: {len(rows)} rows, {len(todo)} to do', flush=True)
 

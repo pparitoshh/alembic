@@ -57,7 +57,7 @@ json.dump({'served': served, 'results': res}, open(out + '.raw', 'w'), indent=1)
 def score(rs):
     n = len(rs)
     call_rs = [r for r in rs if r['expect'] == 'call']
-    decision = sum((r['expect'] == 'call') == bool(r['calls']) for r in rs) / max(1, n)
+    decision = sum((r['expect'] == 'call') == bool(r['calls']) and not r.get('error') for r in rs) / max(1, n)
     name_ok = valid = exact = 0
     for r in call_rs:
         if not r['calls']:

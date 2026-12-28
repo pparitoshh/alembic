@@ -174,3 +174,10 @@ def test_totals_and_output_files(tmp_path):
     md = (tmp_path / "out" / "scores.md").read_text()
     assert "| c1 |" in md and "| c2 |" in md and "| cases | 2 |" in md
     assert scores[-2]["must_not"] is None and scores[-2]["key_points"] is None
+
+
+def test_recall_never_exceeds_one_when_submit_job_was_called(tmp_path):
+    sd = tmp_path / "sessions"  # submit_job stays listed for test_only, so a read-only run can call it
+    session(sd, "s1", 995_000, [tool_call("mcp__hpc__partition_info"), tool_call("mcp__hpc__submit_job")])
+    scores = do_score(tmp_path, [case("c1", ["partition_info", "submit_job"])], [run_entry("c1", 1000, 1040)], sd)
+    assert scores[0]["recall"] == 1.0 and scores[0]["expected_hit"] == ["partition_info", "submit_job"]

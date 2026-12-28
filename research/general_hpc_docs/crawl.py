@@ -81,6 +81,21 @@ class Host:
         return self.rp.can_fetch(UA, url)
 
 
+def temporary(status: str) -> bool:
+    """A failure worth another try on the next run (time-outs, 408, 429 and 5xx)."""
+    return status in ("error", "http_408", "http_429") or status.startswith("http_5")
+
+
+def decode(raw: bytes, content_type: str) -> str:
+    """Page text. Without a charset in the header, requests assumes ISO-8859-1 and garbles UTF-8 pages."""
+    m = re.search(r"charset=[\"']?([\w-]+)", content_type, re.I) or \
+        re.search(r"<meta[^>]+charset=[\"']?([\w-]+)", raw[:4096].decode("ascii", "replace"), re.I)
+    try:
+        return raw.decode(m[1] if m else "utf-8")
+    except (LookupError, UnicodeDecodeError):
+        return raw.decode("utf-8", errors="replace") if m else raw.decode("cp1252", errors="replace")
+
+
 def links(base: str, text: str) -> list[str]:
     out = [q or a or u for q, a, u in re.findall(r'href\s*=\s*(?:"([^"#\s]*)|\'([^\'#\s]*)|([^\s>"\'#]+))', text, re.I)]
     out += re.findall(r'http-equiv=["\']refresh["\'][^>]*url=([^"\'>\s]+)', text, re.I)
@@ -170,13 +185,16 @@ class Crawler:
         if r.url != url and norm(r.url) in self.old_urls:
             self.write({**row, "status": "duplicate_url", "duplicate_of": "old:" + r.url})
             return [], True
+        if not self.same_site(src, url, r.url):  # another site's text must not get this source's licence
+            self.write({**row, "status": "redirect_off_site"})
+            return [], True
         raw = r.content
         is_pdf = ct == "application/pdf" or url.lower().endswith(".pdf")
         if not is_pdf and "html" not in ct and not ct.startswith("text/"):
             self.write({**row, "status": "skipped_content_type"})
             return [], True
         sha = hashlib.sha256(raw).hexdigest()
-        text = raw.decode(r.encoding or "utf-8", errors="replace") if not is_pdf else ""
+        text = decode(raw, r.headers.get("content-type", "")) if not is_pdf else ""
         found = links(r.url, text) if "html" in ct else []
         try:
             md = pdf_text(raw, self.out / "tools/pylib") if is_pdf else (html_to_markdown(text) if "html" in ct else text)
@@ -209,6 +227,10 @@ class Crawler:
                     "characters": len(md), "words": len(md.split())})
         return found, True
 
+    def same_site(self, src, url, resolved):
+        host = lambda u: urlparse(u).netloc.lower().removeprefix("www.")
+        return host(resolved) in {host(u) for u in [url, *src["prefixes"], *src["seeds"]]}
+
     def in_scope(self, src, url):
         bare = lambda u: u.split("://", 1)[-1]  # http/https redirects stay in scope
         if not any(bare(url).startswith(bare(p)) for p in src["prefixes"]):
@@ -232,6 +254,8 @@ class Crawler:
                 continue
             seen.add(k)
             prev, found = self.done.get(k), []
+            if prev and (temporary(prev["status"]) or (prev["status"] == "robots_disallowed" and host.allowed(url))):
+                prev = None  # robots.txt that could not be read also disallows everything
             if k in self.old_urls:  # in the old archive: follow its links from the old original, never refetch
                 if k in self.old_orig and self.old_orig[k][0].exists():
                     found = links(self.old_orig[k][1], self.old_orig[k][0].read_text(errors="replace"))

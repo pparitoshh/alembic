@@ -44,8 +44,21 @@ def test_resume_picks_newest_step_numerically(tmp_path):
     train.resume_checkpoint(ckpt, 'abc')
     for step in (100, 900, 1000):
         (ckpt / f'checkpoint-{step}').mkdir()
+        (ckpt / f'checkpoint-{step}' / 'trainer_state.json').write_text('{}')
     (ckpt / 'checkpoint-tmp').mkdir()
     assert train.resume_checkpoint(ckpt, 'abc') == str(ckpt / 'checkpoint-1000')
+
+
+def test_resume_skips_checkpoints_cut_off_by_a_kill(tmp_path):
+    ckpt = tmp_path / 'checkpoints'
+    train.resume_checkpoint(ckpt, 'abc')
+    for step, state in ((100, '{}'), (200, '{"epoch": 1'), (300, None)):  # the state file is written last
+        (ckpt / f'checkpoint-{step}').mkdir()
+        if state:
+            (ckpt / f'checkpoint-{step}' / 'trainer_state.json').write_text(state)
+    assert train.resume_checkpoint(ckpt, 'abc') == str(ckpt / 'checkpoint-100')
+    (ckpt / 'checkpoint-100' / 'trainer_state.json').unlink()
+    assert train.resume_checkpoint(ckpt, 'abc') is None  # nothing usable: start again
 
 
 @pytest.mark.parametrize('stamp', [None, 'other'])

@@ -22,7 +22,7 @@ def heldout_questions(root: Path = EVAL_ROOT) -> list[tuple[str, str, set]]:
     """(file, question, shingles) for every row with a question in root/**/*.jsonl."""
     out = []
     for path in sorted(root.rglob("*.jsonl")):
-        for line in path.read_text().splitlines():
+        for line in path.read_text(encoding="utf-8").split("\n"):
             if not line.strip():
                 continue
             q = json.loads(line).get("question")

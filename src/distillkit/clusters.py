@@ -20,12 +20,22 @@ CLUSTERS_FILE = "~/.config/hpc-assistant/clusters.yaml"
 _DEFAULT_KEYS = {"account", "partition", "qos", "reservation", "gres", "time"}
 
 
+class _Loader(yaml.SafeLoader):
+    """Numbers stay text: YAML 1.1 reads an unquoted `time: 12:00:00` as 43200, which Slurm takes as minutes (30 days),
+    and an account 0123 as 83."""
+
+
+_Loader.yaml_implicit_resolvers = {
+    first: [(tag, rx) for tag, rx in found if tag not in ("tag:yaml.org,2002:int", "tag:yaml.org,2002:float")]
+    for first, found in yaml.SafeLoader.yaml_implicit_resolvers.items()}
+
+
 def load_clusters(path):
     """Read and validate the clusters file: {name: {ssh, login?, remote_setup?, defaults?}}."""
     path = os.path.expanduser(path)
     try:
         with open(path) as f:
-            data = yaml.safe_load(f)
+            data = yaml.load(f, Loader=_Loader)
     except OSError as e:
         raise ToolError(f"cannot read the cluster file {path}: {e}")
     except yaml.YAMLError as e:

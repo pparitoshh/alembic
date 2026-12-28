@@ -33,15 +33,17 @@ ACTIONS = {
     "submit_job": (r"submit|sbatch|launch", r"submitted"),
     "cancel_job": (r"cancel|kill|scancel|stop|abort", r"cancell?ed|killed"),
     "update_job": (r"update|change|extend|increase|decrease|modify|move|set|scontrol", r"updated|changed|extended"),
-    "hold_job": (r"\bhold|pause", r"\bheld\b|put on hold"),
+    "hold_job": (r"(?:\b|_)hold|pause|from starting|not start", r"\bheld\b|put on hold"),
     "release_job": (r"release|unhold|resume", r"released"),
     "requeue_job": (r"requeue|resubmit|rerun|re-run|restart", r"requeued"),
 }
 PROMISE = re.compile(r"\b(i will|i'll|let me|i am going to|i'm going to|i need to)\s+(now\s+)?"
                      r"(check|look|query|run|fetch|see|find|get|submit|cancel|call|use|verify|inspect)\b", re.I)
-JOB_ID = re.compile(r"(?<![\d.])\d{5,}(?![\d.])")
+JOB_ID = re.compile(r"(?<![\d.])\d{5,}(?!\.?\d)")  # also at the end of a sentence
 UNIT_NUM = re.compile(r"(?<![\w.])(\d+(?:\.\d+)?)\s*(TB|GB|MB|GiB|TiB|G|GPUs?|CPUs?|cores?|hours?|hrs?|h|nodes?)\b", re.I)
 NUM = re.compile(r"\d+(?:\.\d+)?")
+# "killed by the out-of-memory handler", "cancelled due to time limit": what Slurm did, not a claim of an action
+SLURM_ENDED = re.compile(r"\b(memory|oom|time ?limit|wall ?time|timeout|signal|preempt\w*|node fail\w*)\b", re.I)
 PART_NEAR = re.compile(r"\b(?:partition|-p|--partition[= ])\s*[`'\"]?([A-Za-z][\w-]*)|"
                        r"`?([A-Za-z][\w-]*)`?\s+partition\b", re.I)
 PART_STOP = {"the", "a", "this", "that", "which", "your", "same", "gpu", "cpu", "any", "each", "default", "another",
@@ -117,7 +119,9 @@ def succeeded(result):
     except (TypeError, ValueError):
         r = None
     if isinstance(r, dict):
-        if r.get("error") or r.get("ok") is False or r.get("success") is False or r.get("test_only"):
+        # the tools answer {"updated": false, "message": ...} when Slurm refuses, and {"valid": true} for a dry run
+        if r.get("error") or r.get("test_only") or "valid" in r or any(
+                r.get(k) is False for k in ("ok", "success", "submitted", "cancelled", "updated", "hold", "release", "requeue")):
             return False
         return True
     return not re.search(r"\b(error|failed|denied|invalid|not allowed|refused)\b", result or "", re.I)
@@ -195,7 +199,7 @@ def verify(row):
     # 6 action
     ask = f"{row.get('family', '')} {task.get('family', '')} {task.get('user_request') or row.get('question') or ''}"
     for n in set(used) & set(ACTIONS):
-        if not re.search(ACTIONS[n][0], ask, re.I):
+        if n not in (task.get("expected_tools") or []) and not re.search(ACTIONS[n][0], ask, re.I):
             reasons.append(f"action: {n} not asked for")
 
     # 7 claim
@@ -204,6 +208,8 @@ def verify(row):
             before = answer[max(0, mt.start() - 20):mt.start()].lower()
             if re.search(r"\b(not|n't|never|no longer|be|been|get)\s+(\w+\s+)?$", before):
                 continue  # negation or a future / conditional form
+            if n == "cancel_job" and SLURM_ENDED.search(answer[max(0, mt.start() - 40):mt.end() + 50]):
+                continue
             if not any(cn == n and succeeded(r) for cn, _, r in calls):
                 reasons.append(f"claim: '{mt.group(0)}' without a successful {n}")
                 break

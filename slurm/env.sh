@@ -4,7 +4,9 @@
 # --- Slurm: read by sbatch at submission (no hard-coded account in the scripts) ---
 export SBATCH_ACCOUNT="${SBATCH_ACCOUNT:-TODO_account}"        # project account: `saldo -b`
 export SBATCH_PARTITION="${SBATCH_PARTITION:-boost_usr_prod}"   # Booster: 4x A100 64 GB per node
-export SBATCH_RESERVATION="${SBATCH_RESERVATION:-s_tra_ncc1}"  # hackathon reservation: every job must run in it
+# No reservation by default: the hackathon's (s_tra_ncc1) ended in October 2026, and sbatch refuses a job that names
+# one that is over. With a new one: SBATCH_RESERVATION=<name> bash slurm/submit.sh
+if [ -n "${SBATCH_RESERVATION:-}" ]; then export SBATCH_RESERVATION; else unset SBATCH_RESERVATION; fi
 
 # --- paths ($WORK is set by CINECA per project) ---
 export REPO="${REPO:-$WORK/alembic}"                 # this repository

@@ -4,6 +4,7 @@ import importlib.util
 import json
 import socket
 import threading
+import urllib.error
 import urllib.request
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -214,3 +215,17 @@ def test_passthrough_forwards_other_paths(servers):
     request = urllib.request.Request(f"http://127.0.0.1:{servers.server_address[1]}/v1/models")
     with urllib.request.urlopen(request, timeout=10) as response:
         assert json.load(response) == {"object": "list", "data": [{"id": "m"}]}
+
+
+@pytest.mark.parametrize("origin, status", [("https://evil.example", 403), ("null", 403), ("http://127.0.0.1:3080", 200),
+                                            ("http://localhost.evil.example", 403), (None, 200)])
+def test_requests_from_other_websites_are_refused(servers, origin, status):
+    """Ollama refuses them itself, but the proxy does not forward the Origin header."""
+    request = urllib.request.Request(f"http://127.0.0.1:{servers.server_address[1]}/v1/models",
+                                     headers={"Origin": origin} if origin else {})
+    try:
+        with urllib.request.urlopen(request, timeout=10) as response:
+            got = response.status
+    except urllib.error.HTTPError as e:
+        got = e.code
+    assert got == status
