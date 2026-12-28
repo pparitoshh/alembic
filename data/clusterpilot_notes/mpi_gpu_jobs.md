@@ -15,7 +15,7 @@ module purge
 module load <compiler> <mpi> <cuda>   # names differ per site: find them with `module avail` or `module spider`
 export OMP_NUM_THREADS=$SLURM_CPUS_PER_TASK
 
-srun --cpus-per-task=$SLURM_CPUS_PER_TASK --gpus-per-task=1 --gpu-bind=closest ./app
+srun --cpus-per-task=$SLURM_CPUS_PER_TASK --gpus-per-task=1 ./app
 ```
 
 - Launch with `srun` inside the job: it starts the ranks on the allocated nodes with the right CPU and GPU binding.
@@ -23,6 +23,8 @@ srun --cpus-per-task=$SLURM_CPUS_PER_TASK --gpus-per-task=1 --gpu-bind=closest .
   shows the MPI plugins (for example `pmix`); use `srun --mpi=pmix` when the site's MPI needs it.
 - Pass `--cpus-per-task` to `srun` as well: some Slurm versions do not pass the `#SBATCH --cpus-per-task` value on
   to `srun`, and every rank then gets a single core.
+- `--gpus-per-task=1` already gives each rank its own GPU. An extra `--gpu-bind=closest` replaces that rule: a rank may
+  then see several GPUs, and the program has to pick one by `SLURM_LOCALID`.
 - Check the binding before a long run:
   `srun bash -c 'echo rank $SLURM_PROCID on $(hostname) GPU $CUDA_VISIBLE_DEVICES'`.
 - Hybrid MPI + OpenMP: ranks x threads should equal the cores you asked for (`ntasks-per-node * cpus-per-task`).
