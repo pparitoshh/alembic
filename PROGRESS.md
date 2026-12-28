@@ -21,6 +21,31 @@
 
 ## Log
 
+### 2026-12-28: code review, bug fixes, README in step with Hugging Face
+
+A review of the code without GPUs or a cluster. Each fix has a test in the suite that fails on the old code, except
+where noted.
+
+- **Agent mode:** a refused `scancel` or `scontrol` was reported as done; an action whose ssh connection broke was
+  reported as failed (now: may or may not have happened); `scontrol -M show update ...` passed the read-only check;
+  GPUs on draining and non-responding nodes, and GPUs in use without a type, counted as free; nodes in two
+  partitions counted twice; a `|` in a job
+  name crashed the queue tools; memory efficiency ignored the number of tasks.
+- **App:** a download that broke off was accepted as complete (now resumed); any website could send questions to the
+  local web page (now refused); a damaged PDF left the page waiting and the index locked; sites without pages in the
+  published index now get the "not covered" note.
+- **Pipeline:** files cut off by a killed job no longer lose finished rows or stop a resume (`io`, `review`, `export`,
+  checkpoints in `train`); `bench` works on macOS.
+- **Slurm scripts (no tests):** the expired hackathon reservation is no longer the default in `slurm/env.sh`, a second
+  run of `setup_login.sh` continues after a failed llama.cpp download, and `submit.sh` refuses an unknown stage.
+- **Not checked:** nothing ran on a GPU, a real cluster or with the real model.
+
+### 2026-11-10: Hugging Face: 8B model released, cards updated
+
+[Qwen3-8B student](https://huggingface.co/VaibhavKKM/hpc-assistant-qwen3-8b): 0.912 with thinking, 0.866 without,
+against 0.861 for ClusterPilot-4B 1.3 on the same three test sets. Tool calling and agent mode are not tested. The
+best 4B is still 1.3 (`main` since Oct 27).
+
 ### 2026-10-11: active target raised to 50,000; historical review evidence shared
 
 The team is now working toward at least 50,000 corrected, automated-gate verified Q&A. The held full-run training job was renamed `dk-train50k` and its trigger changed from 30,000 to 50,000; the independent 11,167-row milestone training continues. The historical 1,100-row release, its review reports and 1,031-scenario plan are available to the team in `/leonardo_work/EUHPC_D30_031/alembic/campaign_evidence/pr23_1100_1031/`, with hashes and a reproducible final-evaluation-family boundary audit. Existing queued source proposals do not guarantee 50,000 accepted answers.
