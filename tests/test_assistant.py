@@ -2,6 +2,7 @@
 import importlib.util
 import io
 import json
+import re
 import socket
 import sqlite3
 
@@ -337,11 +338,28 @@ def test_notes_are_added_to_the_index_once_and_retrieved(tmp_path):
     mod = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(mod)
     index = _indexes(tmp_path)
+    notes = Path(__file__).resolve().parent.parent / 'data/clusterpilot_notes'
     for _ in range(2):  # running it again replaces the notes instead of adding copies
-        assert mod.add_notes(index / 'documents.sqlite', Path(__file__).resolve().parent.parent / 'data/clusterpilot_notes') == 8
+        assert mod.add_notes(index / 'documents.sqlite', notes) == len(list(notes.glob('*.md'))) >= 18
     docs = assistant.retrieve('requeue a job with a checkpoint before the time limit', index / 'documents.sqlite',
                               index / 'factory_docs.sqlite', variant='e')
     assert docs[0]['url'].endswith('notes/requeue_checkpoint.md') and 'B:USR1' in docs[0]['text']
+    for question, note in [
+            ('My MPI program hangs when the messages get large', 'mpi_deadlock'),
+            ('every MPI process prints rank 0 of 1', 'mpi_startup_errors'),
+            ('segfault when I pass a device pointer to MPI_Send', 'gpu_aware_mpi'),
+            ('CUDA out of memory after some steps', 'out_of_memory'),
+            ('GPU utilisation is only 20 percent, why', 'low_gpu_utilisation'),
+            ('OpenMP threads all run on the same core', 'openmp_mpi_pinning')]:
+        docs = assistant.retrieve(question, index / 'documents.sqlite', index / 'factory_docs.sqlite', variant='e')
+        assert any(d['url'].endswith(f'notes/{note}.md') for d in docs), question
+
+
+def test_notes_are_short_and_leave_out_the_held_out_test_sources():
+    for f in (Path(__file__).resolve().parent.parent / 'data/clusterpilot_notes').glob('*.md'):
+        text = f.read_text(encoding='utf-8')
+        assert text.startswith('# ') and len(text) < 3500, f.name
+        assert not re.search(r'open-mpi\.org|open-mpi/ompi|cuda-samples|scicomp\.aalto|aaltoscicomp', text, re.I), f.name
 
 
 def test_a_looping_answer_is_stopped(tmp_path, monkeypatch):
