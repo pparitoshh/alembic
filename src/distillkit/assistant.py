@@ -2,8 +2,8 @@
 
 The user runs one command; the bundled documentation index is searched automatically and the matching
 excerpts go into the prompt in exactly the format the student was trained and evaluated with (RAFT, the
-rag arm of the eval). No separate RAG service: retrieval is SQLite FTS5/BM25 over two files (~220 MB),
-~6 ms per question on one CPU core. Without the index files the assistant answers closed-book.
+rag arm of the eval). No separate RAG service: retrieval is SQLite FTS5/BM25 over two files (34 MB for the
+published index), a few milliseconds per question on one CPU core. Without the index files the assistant answers closed-book.
 
 Two retrievers over the same index: `b` is the improved retriever of the evaluation (RAG_VARIANT=b: up to 8
 deduplicated excerpts, Slurm manual pages for the commands a question names or implies, title-weighted BM25), which
@@ -28,7 +28,7 @@ majority (v2 +0.076, v3 +0.007, d1 +0.024). It is the default when a general ind
 Users can add their own manuals (PDF, Markdown, text, HTML) to a local user index; their excerpts are
 searched alongside the built-in documentation. The chat keeps its history. With `--tools`, the model can also
 call the retriever itself through a `search_docs` tool for follow-up lookups; this is off by default because the
-current release (round 27) was trained on single-turn prose answers without tool calls.
+released models are evaluated with the excerpts already in the prompt.
 
 The model runs locally behind Ollama (default, `ollama create hpc-assistant -f Modelfile` from the
 export stage) or any OpenAI-compatible server such as llama-server (`--openai http://127.0.0.1:8080/v1`).
@@ -41,13 +41,15 @@ export stage) or any OpenAI-compatible server such as llama-server (`--openai ht
     hpc-assistant --web                    # upload-and-chat page on http://127.0.0.1:8765
 
 `--setup` downloads the GGUF and Modelfile from the Hugging Face release and runs `ollama create`; the built-in
-documentation index (Slurm, LUMI and CSC docs, whose licences allow redistribution) is downloaded from the same
+documentation index (Slurm, LUMI and CSC docs, whose licences allow redistribution, plus the project's own notes) is
+downloaded from the same
 repository's index/ folder, or from HPC_ASSISTANT_INDEX_URL (a directory URL holding documents.sqlite and
 factory_docs.sqlite) when that is set.
 """
 import argparse
 from datetime import date
 from html.parser import HTMLParser
+import http.client
 import json
 import os
 import re
@@ -55,11 +57,12 @@ import shutil
 import sqlite3
 import subprocess
 import sys
+import time
 import urllib.error
 import urllib.request
 from pathlib import Path
 
-from distillkit.slurm_live import ACTIONS, LoginRequired, SlurmLive, describe, openai_tools
+from distillkit.slurm_live import ACTIONS, ClientGone, LoginRequired, SlurmLive, describe, openai_tools
 from distillkit.tools import ToolError
 
 # Same text as the training configs' student.system_prompt.
@@ -117,20 +120,34 @@ UNCOVERED_SITES = (
     'ncsa', 'psc', 'llnl', 'fugaku', 'gadi', 'setonix', 'narval', 'cedar', 'graham', 'beluga', 'niagara', 'tianhe',
 )
 COVERED_NAMES = ('lumi', 'leonardo', 'cineca', 'marconi', 'galileo')
+ACRONYMS = {'nersc', 'olcf', 'alcf', 'tacc', 'sdsc', 'ncsa', 'psc', 'llnl', 'csc', 'lrz', 'gwdg', 'idris', 'cscs', 'eidf',
+            'cesga', 'cineca', 'lumi', 'jupiter', 'juwels', 'archer2', 'vsc-5'}
 # a quoted name next to the word cluster/system/supercomputer: "cluster 'hydra'", "the 'hydra' cluster" (a quoted
 # partition, QOS or topology like "on 'hackathon' partition" or "'dragonfly'" is not a cluster)
 QUOTED_CLUSTER = re.compile(r"""(?i)\b(?:cluster|system|supercomputer)\s+(?:called\s+|named\s+)?['"\u2018\u201c]([A-Za-z][\w.\-]{1,30})['"\u2019\u201d]"""
                             r"""|['"\u2018\u201c]([A-Za-z][\w.\-]{1,30})['"\u2019\u201d]\s+(?:cluster|system|supercomputer)\b""")
 
 
-def uncovered_site(question):
-    """The name of a cluster the question asks about that the built-in documentation does not cover, else None."""
+def uncovered_site(question, has_docs=None):
+    """The name of a cluster the question asks about that the built-in documentation does not cover, else None.
+    has_docs(site) says whether the installed index holds a documentation set. The published index has only the sites
+    whose licences allow redistribution, so a site the app can route to may still be missing from it; without
+    has_docs every such site counts as covered."""
     low = question.lower()
-    if _site(low) or any(re.search(r'\b' + re.escape(n) + r'\b', low) for n in COVERED_NAMES):
+    known = [(key, site) for sites in (FACTORY_SITES, EXTRA_SITES) for key, site in sites.items()
+             if re.search(r'\b' + re.escape(key) + r'\b', low)
+             and not (key == 'vega' and re.search(r'\b(amd|radeon)\b', low))]  # AMD's Vega GPUs, not the cluster
+    known += [(name, 'LUMI' if name == 'lumi' else 'CINECA') for name in COVERED_NAMES
+              if re.search(r'\b' + name + r'\b', low)]
+    for key, site in known if has_docs else []:
+        if not has_docs(site, key):
+            written = re.search(r'\b' + re.escape(key) + r'\b', question, re.I).group(0)  # MareNostrum, as the user wrote it
+            return written if written != key else key.upper() if key in ACRONYMS else key.title()
+    if known:
         return None
     for name in UNCOVERED_SITES:
         if re.search(r'\b' + re.escape(name) + r'\b', low):
-            return name.title() if name not in ('nersc', 'olcf', 'alcf', 'tacc', 'sdsc', 'ncsa', 'psc', 'llnl') else name.upper()
+            return name.upper() if name in ACRONYMS else name.title()
     m = QUOTED_CLUSTER.search(question)
     return (m.group(1) or m.group(2)).strip() if m else None
 
@@ -335,10 +352,16 @@ def action_status(name, result):
     declined submit the model wrote "I'll submit it now" (rehearsal, Oct 28)."""
     if not isinstance(result, dict):
         return ''
+    if result.get('unclear'):  # a timeout: neither "done" nor "not done" would be true
+        return f"\n[hpc-assistant] {name}: {str(result['error']).strip()}\n"
     if result.get('error'):  # the first line only: an sbatch error can be many lines of stderr
-        return f"\n[hpc-assistant] {name}: not done ({str(result['error']).strip().splitlines()[0][:300]})\n"
+        reason = str(result['error']).strip().splitlines()[0].removeprefix('not done: ')
+        return f"\n[hpc-assistant] {name}: not done ({reason[:300]})\n"
     if result.get('valid'):
         return f"\n[hpc-assistant] {name}: test only, nothing submitted ({result.get('message', '')})\n"
+    if any(result.get(key) is False for key in ('submitted', 'cancelled', 'updated', 'hold', 'release', 'requeue')):
+        reason = (str(result.get('message') or '').strip().splitlines() or ['the cluster refused it'])[0]
+        return f"\n[hpc-assistant] {name}: not done ({reason[:300]})\n"
     return f"\n[hpc-assistant] {name}: done" + (f" (job {result['job_id']})" if result.get('job_id') else '') + '\n'
 
 
@@ -361,6 +384,9 @@ def names(text):
     return {w for w in found if len(w) > 1}
 
 
+# "I'll submit it now" with no submit_job call (issue #113, rehearsal Oct 28): the app then says nothing happened
+PROMISE = re.compile(r"(?i)\bI(?:'ll| will| am going to)\s+(?:now\s+|go ahead and\s+)?(?:submit|resubmit|cancel|requeue|hold|"
+                     r"release|update)\b|\b(?:submitting|cancelling|canceling) (?:it|your job|the job|this job) now\b")
 USER_DOC_SHARE = 0.5  # share of the question's search words that the best excerpt of the user's manuals must contain
 
 
@@ -418,6 +444,10 @@ def excerpt_budget(question):
         return VARIANT_BUDGET
     room = (PROMPT_TOKENS - LOG_TOKENS_PER_CHAR * len(question)) / DOC_TOKENS_PER_CHAR
     return max(MIN_EXCERPTS, min(VARIANT_BUDGET, int(room)))
+
+
+class DocumentError(ValueError):
+    """A manual that cannot be read (missing, damaged, password-protected, not text): the message says why."""
 
 
 class ModelServerError(OSError):
@@ -491,28 +521,48 @@ def _ocr_page(path, page):
                               errors='replace', check=False).stdout
 
 
+def _pdf_pages(path):
+    """The text of each page of a PDF ('' for a page without a text layer)."""
+    try:
+        from pypdf import PdfReader
+    except ImportError:
+        if not shutil.which('pdftotext'):
+            raise DocumentError('reading PDFs needs pypdf: run `uv sync --extra assistant` (or `pip install pypdf`), '
+                                'or install the pdftotext tool')
+        done = subprocess.run(['pdftotext', '-layout', str(path), '-'], capture_output=True, text=True,
+                              encoding='utf-8', errors='replace')
+        if done.returncode != 0:
+            raise DocumentError(f'cannot read {path.name}: {done.stderr.strip() or "pdftotext failed"}')
+        return done.stdout.removesuffix('\f').split('\f')
+    try:
+        reader = PdfReader(str(path))
+        if reader.is_encrypted and not reader.decrypt(''):
+            raise DocumentError(f'{path.name} is password-protected: save a copy without the password first')
+        return [page.extract_text() or '' for page in reader.pages]
+    except DocumentError:
+        raise
+    except Exception as e:  # pypdf raises many types on damaged files
+        raise DocumentError(f'cannot read {path.name}: {e or type(e).__name__}') from e
+
+
 def read_document(path):
     """[(location, text)] for a user manual: one entry per PDF page, or the whole text file.
 
     PDF pages without a text layer (scans) are OCRed with tesseract when it and pdftoppm are installed."""
     path = Path(path)
+    if not path.is_file():
+        raise DocumentError(f'{path}: no such file')
     if path.suffix.lower() == '.pdf':
-        try:
-            from pypdf import PdfReader
-        except ImportError:
-            if not shutil.which('pdftotext'):
-                raise SystemExit('reading PDFs needs `pip install pypdf` (or the pdftotext tool)')
-            pages = subprocess.run(['pdftotext', '-layout', str(path), '-'], capture_output=True, text=True,
-                                   encoding='utf-8', errors='replace',
-                                   check=True).stdout.split('\f')
-        else:
-            pages = [page.extract_text() or '' for page in PdfReader(str(path)).pages]
+        pages = _pdf_pages(path)
         pages = [t if len(t.strip()) >= 20 else _ocr_page(path, i) for i, t in enumerate(pages, 1)]
         if not any(t.strip() for t in pages):
             print(f'[hpc-assistant] {path.name}: no text found; for scanned PDFs install tesseract and poppler',
                   file=sys.stderr)
         return [(f'{path.name}#page={i}', t) for i, t in enumerate(pages, 1) if t.strip()]
-    text = path.read_text(encoding='utf-8', errors='replace')  # not the Windows code page
+    data = path.read_bytes()
+    if b'\0' in data[:4096]:  # a Word file or an image would be indexed as noise
+        raise DocumentError(f'{path.name} is not a text file (use PDF, Markdown, HTML or UTF-8 text)')
+    text = data.decode('utf-8', errors='replace').replace('\r\n', '\n')  # not the Windows code page
     if path.suffix.lower() in ('.html', '.htm'):
         parser = _Text()
         parser.feed(text)
@@ -546,6 +596,9 @@ SEARCH_TOOL = {'type': 'function', 'function': {
                    'required': ['query']}}}
 
 
+OLD_RESULT = '[an older tool result, removed to save space; call the tool again if you still need it]'
+
+
 class Assistant:
     def __init__(self, index_dir=DEFAULT_INDEX, docs=True, k=3, model='hpc-assistant', openai=None,
                  ollama='http://localhost:11434', tools=False, retriever=None, general_index=None, slurm=None):
@@ -570,29 +623,37 @@ class Assistant:
         self.retriever = retriever  # 'e' (default): b + relevance header; 'f': d + relevance header (the default with a general index); 'b': improved; 'd': b + general index; 'classic': the original 3
         self.history = [{'role': 'system', 'content': SYSTEM_PROMPT + (AGENT_PROMPT if slurm else '')}]
         self.titles = {}  # source url -> page title, for the Sources list
+        self._sites = None  # the documentation sets in the installed index, read once (see _has_docs)
 
     # --- documents -----------------------------------------------------------------------------
     def add(self, path):
-        """Index a user manual; returns the number of chunks added (a re-add replaces the file)."""
+        """Index a user manual; returns the number of chunks added (a re-add replaces the file). A file that cannot be
+        read raises DocumentError; it and a file without text leave the version indexed before as it was."""
+        path = Path(path).expanduser()
+        found = [(loc, c) for loc, text in read_document(path) for c in chunks(text)]
+        if not found:
+            return 0
         self.user_db.parent.mkdir(parents=True, exist_ok=True)
         db = sqlite3.connect(self.user_db)
+        try:
+            self._replace_document(db, path.name, found)
+            db.commit()
+        finally:  # an open connection would keep the database locked for the next upload
+            db.close()
+        return len(found)
+
+    @staticmethod
+    def _replace_document(db, name, found):
         db.execute('CREATE TABLE IF NOT EXISTS chunks (id INTEGER PRIMARY KEY, url TEXT, site TEXT, title TEXT, '
                    'text TEXT, retrieved_at TEXT, file TEXT)')
         db.execute("CREATE VIRTUAL TABLE IF NOT EXISTS search USING fts5(title, text, content='chunks', content_rowid='id')")
-        name = Path(path).name
         for rowid, title, text in db.execute('SELECT id, title, text FROM chunks WHERE file = ?', (name,)).fetchall():
             db.execute("INSERT INTO search (search, rowid, title, text) VALUES ('delete', ?, ?, ?)", (rowid, title, text))
         db.execute('DELETE FROM chunks WHERE file = ?', (name,))
-        n = 0
-        for loc, text in read_document(path):
-            for c in chunks(text):
-                cur = db.execute('INSERT INTO chunks (url, site, title, text, retrieved_at, file) VALUES (?,?,?,?,?,?)',
-                                 (loc, 'Your documents', name, c, date.today().isoformat(), name))
-                db.execute('INSERT INTO search (rowid, title, text) VALUES (?,?,?)', (cur.lastrowid, name, c))
-                n += 1
-        db.commit()
-        db.close()
-        return n
+        for loc, c in found:
+            cur = db.execute('INSERT INTO chunks (url, site, title, text, retrieved_at, file) VALUES (?,?,?,?,?,?)',
+                             (loc, 'Your documents', name, c, date.today().isoformat(), name))
+            db.execute('INSERT INTO search (rowid, title, text) VALUES (?,?,?)', (cur.lastrowid, name, c))
 
     def _user_docs_match(self, question):
         """True when the user's own manuals have an excerpt for this question. Agent mode then answers with the
@@ -632,6 +693,22 @@ class Assistant:
             finally:
                 db.close()
         return False
+
+    def _has_docs(self, site, name):
+        """True when the installed built-in index has a documentation set (FACTORY_SITES' values, LUMI, CINECA), or
+        one of ClusterPilot's own notes about that cluster (Leonardo has a note, but no site documentation)."""
+        if self._sites is None:
+            self._sites = set()
+            for path, column in ((self.pilot, 'site'), (self.factory, 'factories')):
+                db = sqlite3.connect('file:' + str(path) + '?mode=ro', uri=True)
+                try:
+                    self._sites |= {r[0] or '' for r in db.execute(f'SELECT DISTINCT {column} FROM chunks')}
+                    self._sites |= {'note:' + r[0].rsplit('/', 1)[-1] for r in
+                                    db.execute("SELECT DISTINCT url FROM chunks WHERE url LIKE '%/index/notes/%'")}
+                finally:
+                    db.close()
+        note = {'cineca': 'leonardo'}.get(name, name)
+        return any(site in s or s.startswith('note:' + note) for s in self._sites)
 
     def search(self, question, k=None):
         """Excerpts for one question: the user's manuals first (at most k-1 when built-in docs exist), then built-in.
@@ -683,7 +760,7 @@ class Assistant:
         if SMALL_TALK.fullmatch(question.strip()):
             return (question + self.about() if ABOUT_QUESTION.search(question) else question), []
         docs = self.search(question) if self.docs else []
-        site = uncovered_site(question)
+        site = uncovered_site(question, self._has_docs if self.docs and self.builtin else None)
         if site and not any(d.get('site') == 'Your documents' and site.lower() in (d.get('text') or '').lower() for d in docs):
             self.uncovered = site
             question += UNCOVERED_NOTE.format(name=site)
@@ -717,7 +794,9 @@ class Assistant:
                     chunk = json.loads(line[5:])
                     if 'error' in chunk:  # an error in the middle of the answer
                         raise ModelServerError(chunk['error'].get('message') if isinstance(chunk['error'], dict) else chunk['error'])
-                    delta = chunk['choices'][0]['delta']
+                    if not chunk.get('choices'):  # a last chunk with only the token usage
+                        continue
+                    delta = chunk['choices'][0].get('delta') or {}
                     for tc in delta.get('tool_calls') or []:  # streamed in fragments, keyed by index
                         c = calls.setdefault(tc.get('index', 0), {'name': '', 'arguments': ''})
                         c['id'] = c.get('id') or tc.get('id')
@@ -731,7 +810,7 @@ class Assistant:
                     msg = chunk.get('message', {})
                     for i, tc in enumerate(msg.get('tool_calls') or [], len(calls)):
                         calls[i] = {'name': tc['function']['name'], 'arguments': tc['function'].get('arguments', {})}
-                    yield msg.get('content', '')
+                    yield msg.get('content') or ''
         if calls:
             yield {'tool_calls': [calls[i] for i in sorted(calls)]}
 
@@ -758,7 +837,9 @@ class Assistant:
                 if isinstance(piece, dict):
                     return text, piece['tool_calls']
                 text += piece
-                if len(text) > self.AGENT_PROBE_CHARS:
+                # repeating the user's job script before calling submit_job is not "answering from the docs": the
+                # model wrote the script back, passed 300 characters and the submit never came (rehearsal, Oct 28)
+                if len(text) > self.AGENT_PROBE_CHARS + (len(question) if SBATCH.search(question) else 0):
                     return None
         finally:
             gen.close()  # closing the stream stops the model server
@@ -798,8 +879,22 @@ class Assistant:
             nxt = next((i for i in range(2, len(self.history)) if self.history[i]['role'] == 'user'), len(self.history))
             del self.history[1:nxt]
 
+    TURN_CHARS = 32000  # one question with all its tool results; more does not fit in the 16K context with an answer
+
+    def _shrink_results(self, turn, latest):
+        """Empty the oldest tool results of this question when they outgrow TURN_CHARS (never the `latest` ones, which
+        the model has not read yet): Ollama would drop the start of the prompt instead, the question included."""
+        size = sum(len(m.get('content') or '') for m in self.history)
+        start = next(i for i, m in enumerate(self.history) if m is turn)
+        for m in self.history[start:len(self.history) - latest]:
+            if size <= self.TURN_CHARS:
+                return
+            if m['role'] == 'tool' and len(m['content']) > len(OLD_RESULT):
+                size -= len(m['content']) - len(OLD_RESULT)
+                m['content'] = OLD_RESULT
+
     def _answer(self, question, sources, turn, first, out, max_tool_rounds):
-        last_call, declined = None, False
+        last_call, declined, acted = None, False, False
         for _ in range(max_tool_rounds + 1):
             answer, calls, checked = [], [], 0
             if first:  # the tool call from the probe above: no second request
@@ -847,14 +942,22 @@ class Assistant:
                             result = self.slurm.execute(c['name'], c['arguments'])
                     except ToolError as e:
                         result = {'error': str(e)}
+                    except ClientGone:
+                        raise
                     except LoginRequired as e:  # the user has to log in again: stop here, no retries (issue #101)
                         self.history.append({'role': 'tool', 'tool_call_id': c['id'],
                                              'content': json.dumps({'error': 'auth_required'})})
                         self.history.append({'role': 'assistant', 'content': str(e)})
                         out.write(f'\n{e}\n')
                         return str(e), sources
+                    except Exception as e:  # output this code cannot read must not end the chat
+                        result = {'error': f"could not read the cluster's answer to {c['name']} ({type(e).__name__}: {e})"}
+                        if c['name'] in ACTIONS:
+                            result |= {'unclear': True, 'action': c['name'], 'error': result['error'] + '; it may have '
+                                       'happened: check with list_queue before trying it again'}
                     self.history.append({'role': 'tool', 'tool_call_id': c['id'], 'content': json.dumps(result)})
                     if c['name'] in ACTIONS:
+                        acted = True
                         out.write(action_status(c['name'], result))
                         declined = declined or not_approved(result)
                     continue
@@ -862,9 +965,10 @@ class Assistant:
                     args = c['arguments'] if isinstance(c['arguments'], dict) else json.loads(c['arguments'] or '{}')
                 except json.JSONDecodeError:
                     args = {}
-                docs = self.search(args.get('query', '')) if c['name'] == 'search_docs' else []
+                query = str((args.get('query') if isinstance(args, dict) else '') or '')
+                docs = self.search(query) if c['name'] == 'search_docs' else []
                 sources += [d['url'] for d in docs]
-                out.write(f"\n[searched: {args.get('query', '')}]\n")
+                out.write(f"\n[searched: {query}]\n")
                 self.history.append({'role': 'tool', 'tool_call_id': c['id'],
                                      'content': with_context('Results:', docs) if docs else 'No results.'})
             if declined:  # the turn ends with the app's own words: asked again, the model answered the Deny with
@@ -872,6 +976,7 @@ class Assistant:
                 self.history.append({'role': 'assistant', 'content': DECLINED_REPLY})
                 out.write('\n' + DECLINED_REPLY + '\n')
                 return DECLINED_REPLY, sources
+            self._shrink_results(turn, len(calls))
         else:  # the round limit is used up while the model still wanted tools
             name = (last_call or {}).get('name', '?')
             args = (last_call or {}).get('arguments', '{}')
@@ -884,6 +989,11 @@ class Assistant:
             out.write('\n' + notice + '\n')
             return notice, sources
         self.history.append({'role': 'assistant', 'content': ''.join(answer)})
+        if not ''.join(answer).strip():  # issue #113: a reply cut off inside its tool call arrives empty
+            out.write('\n[hpc-assistant] note: the model gave an empty answer (its reply may have been cut off). Ask '
+                      'again, or start a new conversation.\n')
+        if self.slurm and not acted and PROMISE.search(''.join(answer)):  # issue #113: a promise and no action
+            out.write('\n[hpc-assistant] note: no action was run for this request: nothing was submitted or changed.\n')
         if sources:
             out.write('\n\nSources:\n' + '\n'.join('- ' + u + (f' ({self.titles[u]})' if self.titles.get(u) else '')
                                                 for u in dict.fromkeys(sources)) + '\n')
@@ -904,29 +1014,78 @@ class Assistant:
         if isinstance(error, urllib.error.HTTPError) and error.code == 404:
             return (f"the model '{self.model}' is not available at {server}: install it with `clusterpilot --setup`"
                     f"{'' if self.openai else ' (see `ollama list`)'}, or choose another with --model")
+        if isinstance(error, (http.client.HTTPException, ValueError)):
+            return f"the answer from the model server at {server} broke off or was unreadable ({error!r}): ask again"
         return (f"cannot reach the model server at {server} ({getattr(error, 'reason', error)}): "
                 + ("check the --openai address" if self.openai else "start Ollama (the Ollama app, or `ollama serve`)"))
 
     def safe_ask(self, question, out=sys.stdout):
-        """ask() for the command line and the web page: a server error becomes a message, and the conversation
-        stays as it was before the question."""
-        size = len(self.history)
+        """ask() for the command line and the web page: a server error or Ctrl+C becomes a message, and the
+        conversation stays as it was before the question."""
+        before = list(self.history)  # not only its length: ask() may also drop old turns
         try:
             return self.ask(question, out)
-        except OSError as e:  # URLError, HTTPError, connection reset
-            del self.history[size:]
+        except (OSError, http.client.HTTPException, ValueError) as e:  # URLError, HTTPError, a cut-off or broken reply
+            self.history = before
             out.write(f'\n[hpc-assistant] {self.explain(e)}\n')
             return None
+        except KeyboardInterrupt:
+            self.history = before
+            out.write('\n[hpc-assistant] stopped.' + (' If an action was already running, check your queue.'
+                                                      if self.slurm else '') + '\n')
+            return None
+        except BaseException:
+            self.history = before
+            raise
 
     def reset(self):
         self.history = self.history[:1]
 
 
-def _download(url, dest):
+def _download(url, dest, tries=5, wait=2):
+    """Download url to dest. A connection that breaks off is resumed where it stopped; only a complete file replaces
+    dest. (http.client reports a body that ends early as a normal end: a cut-off 4.3 GB model was installed as
+    complete and never downloaded again.)"""
     tmp = Path(str(dest) + '.part')
-    with urllib.request.urlopen(url, timeout=60) as resp, open(tmp, 'wb') as f:
-        shutil.copyfileobj(resp, f, length=1 << 20)
-    os.replace(tmp, dest)  # rename() fails on Windows when dest exists (updates)
+    have, size, version, error = 0, None, None, None
+    try:
+        for attempt in range(tries):
+            if attempt:
+                print(f'[hpc-assistant] {dest.name}: the connection broke off at {have:,} bytes ({error}); trying again',
+                      file=sys.stderr)
+                time.sleep(wait * attempt)
+            request = url
+            if have and version:
+                request = urllib.request.Request(url, headers={'Range': f'bytes={have}-', 'If-Range': version})
+            try:
+                with urllib.request.urlopen(request, timeout=60) as resp:
+                    headers = getattr(resp, 'headers', None) or {}
+                    resumed = request is not url and resp.status == 206
+                    have = have if resumed else 0
+                    length = headers.get('Content-Length')
+                    size = have + int(length) if length else None
+                    version = headers.get('ETag')
+                    if (version or '').startswith('W/'):  # a weak tag cannot be used to resume
+                        version = None
+                    with open(tmp, 'ab' if resumed else 'wb') as f:
+                        while block := resp.read(1 << 20):
+                            f.write(block)
+                            have += len(block)
+            except urllib.error.HTTPError as e:
+                if e.code < 500:  # not found, no access: trying again does not help
+                    raise
+                error = e
+                continue
+            except (urllib.error.URLError, http.client.HTTPException, ConnectionError, TimeoutError) as e:
+                error = e
+                continue
+            if size is None or have == size:
+                os.replace(tmp, dest)  # rename() fails on Windows when dest exists (updates)
+                return
+            error = f'{size:,} expected'
+        raise OSError(f'could not download {dest.name} completely: {error}')
+    finally:
+        tmp.unlink(missing_ok=True)
 
 
 def _file_ids(tree_url):
@@ -978,7 +1137,9 @@ def setup(index_dir=DEFAULT_INDEX, model='hpc-assistant', gguf=GGUF_FILE):
         modelfile = cache / 'Modelfile'  # the published Modelfile names one file: point it at the one installed here
         modelfile.write_text(re.sub(r'(?m)^FROM .*$', f'FROM ./{gguf}', modelfile.read_text(encoding='utf-8'), count=1),
                              encoding='utf-8')
-        subprocess.run(['ollama', 'create', model, '-f', 'Modelfile'], cwd=cache, check=True)
+        if subprocess.run(['ollama', 'create', model, '-f', 'Modelfile'], cwd=cache).returncode != 0:
+            raise SystemExit(f'[hpc-assistant] `ollama create` failed (its message is above). If it calls the file invalid, '
+                             f'delete {cache / gguf} and run --setup again')
         stamp.write_text(latest or '')
     print(f'[hpc-assistant] model ready in Ollama: {model}' + ('' if latest else
           ' (Hugging Face not reachable: could not check for a newer release)'), file=sys.stderr)
@@ -1009,6 +1170,8 @@ def ensure_login(slurm):
         return
     except LoginRequired as e:
         message = str(e)
+    except ConnectionError as e:  # a wrong host name or no network: a login would not help
+        raise SystemExit(f'[hpc-assistant] {e}')
     if not sys.stdin.isatty():
         raise SystemExit(f'[hpc-assistant] {message}')
     print(f'[hpc-assistant] {message}', file=sys.stderr)
@@ -1018,7 +1181,7 @@ def ensure_login(slurm):
         raise SystemExit(f'[hpc-assistant] could not open the ssh connection to {slurm.ssh}')
     try:
         slurm.check_login()
-    except LoginRequired as e:
+    except (LoginRequired, ConnectionError) as e:
         raise SystemExit(f'[hpc-assistant] {e}')
 
 
@@ -1061,7 +1224,10 @@ def main(argv=None):
         if hasattr(stream, 'reconfigure'):
             stream.reconfigure(errors='replace')
     if args.setup:
-        setup(Path(args.index), args.model, GGUF_FILES['Q4_K_M' if args.small else 'Q8_0'][0])
+        try:
+            setup(Path(args.index), args.model, GGUF_FILES['Q4_K_M' if args.small else 'Q8_0'][0])
+        except OSError as e:  # no network, a full disk
+            raise SystemExit(f'[hpc-assistant] setup did not finish: {e}. Run --setup again to continue')
         return
     slurm = None
     if args.agent and not args.ssh and not shutil.which('squeue'):
@@ -1074,7 +1240,10 @@ def main(argv=None):
             if not sys.stdin.isatty():
                 return ('not done: there is no terminal to ask the user for approval; they can rerun this in a '
                         'terminal, or start clusterpilot with --yes')
-            return input(f'\n[hpc-assistant] {describe(name, call)}\nProceed? [y/N] ').strip().lower() in ('y', 'yes')
+            try:
+                return input(f'\n[hpc-assistant] {describe(name, call)}\nProceed? [y/N] ').strip().lower() in ('y', 'yes')
+            except EOFError:  # Ctrl+D is not a yes
+                return False
         slurm = SlurmLive(ssh=args.ssh, workdir=args.jobs_dir, confirm=confirm)
         if args.ssh:
             ensure_login(slurm)
@@ -1082,7 +1251,10 @@ def main(argv=None):
                     tools=args.tools, retriever=args.retriever,
                     general_index=args.general_index, slurm=slurm)
     for f in args.add:
-        print(f'[hpc-assistant] indexed {f}: {bot.add(f)} excerpts', file=sys.stderr)
+        try:
+            print(f'[hpc-assistant] indexed {f}: {bot.add(f)} excerpts', file=sys.stderr)
+        except (OSError, DocumentError) as e:
+            raise SystemExit(f'[hpc-assistant] {e}')
     if not args.no_docs and not bot.builtin:
         print(f'[hpc-assistant] no built-in index in {args.index}; only your own documents are searched', file=sys.stderr)
     if args.web:
@@ -1105,7 +1277,10 @@ def main(argv=None):
         if q in ('/quit', '/exit'):
             return
         if q.startswith('/add '):
-            print(f'indexed {bot.add(q[5:].strip())} excerpts')
+            try:
+                print(f'indexed {bot.add(q[5:].strip())} excerpts')
+            except (OSError, DocumentError) as e:
+                print(f'[hpc-assistant] {e}')
         elif q in ('/docs on', '/docs off'):
             bot.docs = q.endswith('on')
         elif q == '/reset':

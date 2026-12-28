@@ -49,3 +49,17 @@ def test_holdout_text_is_hash_bound(tmp_path):
                     "source_sha256":"a"*64,"text":"changed"}]}))
     with pytest.raises(ValueError, match="text/hash"):
         load_source_holdouts(tmp_path)
+
+
+def test_heldout_questions_with_unicode_line_separators(tmp_path):
+    from distillkit.heldout import heldout_questions
+    from distillkit.io import write_jsonl
+    write_jsonl(tmp_path / "a.jsonl", [{"question": "one\u2028two\x85three"}, {"question": "four"}])
+    assert [q for _, q, _ in heldout_questions(tmp_path)] == ["one\u2028two\x85three", "four"]
+
+
+def test_source_overlap_with_an_empty_source_hash():
+    from distillkit.eval_holdout import source_overlap
+    held = [{"doc_id": "d", "chunk_id": "d#0", "source_sha256": "0" * 64, "kind": "chunk", "manifest": "m"}]
+    row = {"doc_id": "d", "chunk_id": "d#1", "source_kind": "chunk", "source_sha256": None}
+    assert source_overlap(row, held)["reason"] == "heldout_source"

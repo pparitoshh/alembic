@@ -33,11 +33,19 @@ python research/rag65/majority.py $RUN > /dev/null
 for j in judged judged_gemma judged_qwen judged_majority; do
     python research/rag65/paired.py $RUN/$j $RUN/PAIRED_$j.json cand:r27e > /dev/null
 done
+rm -f $RUN/RESULT.json
 python - $RUN <<'PY' | tee -a $CP/logs/tasks.log
-import json, sys
+import json, os, sys
 run = sys.argv[1]
 res = {j: json.load(open(f'{run}/PAIRED_{j}.json')) for j in ('judged', 'judged_gemma', 'judged_qwen', 'judged_majority')}
 m = res['judged_majority']
+# a judge or an answer server that died leaves fewer questions, which can raise the mean: no result then
+for j, pairs in res.items():
+    for l in ('v2', 'v3', 'd1'):
+        total = sum(1 for x in open(f"{os.environ['EVAL_DIR']}/{l}.jsonl") if x.strip())
+        got = pairs.get(f'{l}/cand-vs-r27e', {}).get('questions', 0)
+        if got < 0.97 * total:  # single invalid verdicts are normal
+            sys.exit(f'STOP: {j} has {got} of {total} questions of {l}')
 out = {'model': run.split('/')[-1],
        'majority': {l: {k: m[f'{l}/cand-vs-r27e'][k] for k in ('a', 'b', 'diff', 'paired_95')} for l in ('v2', 'v3', 'd1') if f'{l}/cand-vs-r27e' in m},
        'by_judge': {j: {l: res[j][f'{l}/cand-vs-r27e']['diff'] for l in ('v2', 'v3', 'd1') if f'{l}/cand-vs-r27e' in res[j]} for j in res}}
@@ -48,4 +56,5 @@ print('RESULT', json.dumps(out))
 PY
 # keep round 27's verdicts for the next evaluations (they then judge only the candidate)
 for j in judged judged_gemma judged_qwen; do mkdir -p $CP/runs/ref_r27e/$j; cp -n $RUN/$j/*__r27e__*.jsonl $CP/runs/ref_r27e/$j/ 2>/dev/null; done
+[ -s $RUN/RESULT.json ] || { log "STOP: no complete result"; exit 1; }
 log "DONE: $(cat $RUN/RESULT.json | tr -d '\n ' | cut -c1-300)"

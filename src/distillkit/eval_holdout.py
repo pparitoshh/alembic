@@ -40,7 +40,7 @@ def source_overlap(row: dict, held: list[dict]) -> dict | None:
         # when the stored question discusses another paragraph. Drop conservatively.
         unbound = same_doc and (row.get("source_kind") != "chunk" or
                                not row.get("chunk_id") or
-                               not re.fullmatch(r"[0-9a-f]{64}", row.get("source_sha256", "")))
+                               not re.fullmatch(r"[0-9a-f]{64}", row.get("source_sha256") or ""))
         if same_hash or (same_doc and item["kind"] == "document") or same_chunk or unbound:
             return {"manifest": item["manifest"], "doc_id": item["doc_id"],
                     "chunk_id": item.get("chunk_id"), "source_sha256": item["source_sha256"],

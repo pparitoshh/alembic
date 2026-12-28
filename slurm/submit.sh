@@ -10,6 +10,7 @@ mkdir -p slurm/logs   # sbatch --output needs the directory to exist
 if [[ "$SBATCH_ACCOUNT" == TODO* ]]; then echo "set SBATCH_ACCOUNT in slurm/env.sh first"; exit 1; fi
 
 START="${1:-generate}"
+case "$START" in generate|train|evaluate) ;; *) echo "unknown start stage '$START' (generate, train or evaluate)"; exit 1 ;; esac
 N=$(( $(wc -w <<< "$SEEDS") - 1 ))
 dep=()
 submit() { sbatch --parsable --export=ALL "${dep[@]}" "$@"; }

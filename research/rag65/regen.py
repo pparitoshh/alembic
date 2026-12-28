@@ -11,6 +11,7 @@ import sys
 from pathlib import Path
 
 from distillkit.config import load_config
+from distillkit.io import JsonlAppender
 from distillkit.teacher import Teacher
 
 worker, n_workers, endpoint, raft, out = int(sys.argv[1]), int(sys.argv[2]), sys.argv[3], sys.argv[4], Path(sys.argv[5])
@@ -41,7 +42,7 @@ for i, line in enumerate(open(raft)):
         rows.append({'id': row['id'], 'user': users[0]['content']})
 out.mkdir(parents=True, exist_ok=True)
 dest = out / f'regen_{worker:02d}.jsonl'
-done = {json.loads(x)['id'] for x in dest.read_text().splitlines()} if dest.exists() else set()
+done = {r['id'] for r in JsonlAppender(dest).existing()}  # drops a line cut off by a kill
 todo = [r for r in rows if r['id'] not in done]
 print(f'worker {worker}: {len(rows)} prose rows, {len(todo)} to do', flush=True)
 

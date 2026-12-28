@@ -21,6 +21,46 @@
 
 ## Log
 
+### 2026-12-28: code review, bug fixes, README in step with Hugging Face
+
+A review of the code without GPUs or a cluster. Each fix has a test in the suite that fails on the old code, except
+where noted.
+
+- **Agent mode:** a refused `scancel` or `scontrol` was reported as done; an action whose ssh connection broke was
+  reported as failed (now: may or may not have happened); `scontrol -M show update ...` passed the read-only check;
+  GPUs on draining and non-responding nodes, and GPUs in use without a type, counted as free; nodes in two
+  partitions counted twice; a `|` in a job
+  name crashed the queue tools; memory efficiency ignored the number of tasks.
+- **App:** a download that broke off was accepted as complete (now resumed); any website could send questions to the
+  local web page (now refused); a damaged PDF left the page waiting and the index locked; sites without pages in the
+  published index now get the "not covered" note.
+- **Pipeline:** files cut off by a killed job no longer lose finished rows or stop a resume (`io`, `review`, `export`,
+  checkpoints in `train`); `bench` works on macOS.
+- **Slurm scripts (no tests):** the expired hackathon reservation is no longer the default in `slurm/env.sh`, a second
+  run of `setup_login.sh` continues after a failed llama.cpp download, and `submit.sh` refuses an unknown stage.
+- **Live try on a Mac:** the published 4B 1.3 (Q4_K_M) on llama-server with stand-in Slurm commands: a documentation
+  question, the queue, free GPUs, a refused cancel and an action without approval were handled correctly. Asked about
+  JUPITER, the app showed the "not covered" note, but the model still guessed a partition name.
+- **Data and training tools:** answers cut off at the token limit are rejected; Slurm times and accounts in cluster files
+  stay text (`12:00:00` became 43200); a question file with U+2028 no longer stops the held-out split.
+- **Research tools** (`tests/test_research_tools.py`): the real-Slurm grader ran command names from the prose and marked right
+  answers down; the trajectory verifier accepted "cancelled" when Slurm had refused; the simulator, crawler, task bank and
+  several resumable scripts lost or damaged rows; batch v11's builder now leaves out the held-out sites as a whole.
+- **Release scripts** (`curiosity_b300`, `curiosity_pipeline`; tried with stand-in programs): a cut-off GGUF counted as
+  finished; a repeated push skipped a version; an incomplete judge run still gave a result; internal run names and paths went
+  into the published JSON files; the card said 200 Slurm questions where the evaluation uses 146.
+- **Known problems with published numbers (nothing recomputed):** 21/30 real-Slurm tasks is probably too low
+  (`research/slurm_exec_eval/README.md`); training batches v5 and v7 hold Aalto and Open MPI pages, so round 15 is not clean on
+  those held-out questions; the 10 agent smoke tasks are close to the agent's training tasks;
+  `data/eval/dev_v3/validate_release.py` fails since `evaluate.py` changed on Oct 28.
+- **Not checked:** training on a GPU, a real cluster, and the installation through Ollama.
+
+### 2026-11-10: Hugging Face: 8B model released, cards updated
+
+[Qwen3-8B student](https://huggingface.co/VaibhavKKM/hpc-assistant-qwen3-8b): 0.912 with thinking, 0.866 without,
+against 0.861 for ClusterPilot-4B 1.3 on the same three test sets. Tool calling and agent mode are not tested. The
+best 4B is still 1.3 (`main` since Oct 27).
+
 ### 2026-10-11: active target raised to 50,000; historical review evidence shared
 
 The team is now working toward at least 50,000 corrected, automated-gate verified Q&A. The held full-run training job was renamed `dk-train50k` and its trigger changed from 30,000 to 50,000; the independent 11,167-row milestone training continues. The historical 1,100-row release, its review reports and 1,031-scenario plan are available to the team in `/leonardo_work/EUHPC_D30_031/alembic/campaign_evidence/pr23_1100_1031/`, with hashes and a reproducible final-evaluation-family boundary audit. Existing queued source proposals do not guarantee 50,000 accepted answers.

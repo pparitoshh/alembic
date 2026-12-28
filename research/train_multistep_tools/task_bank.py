@@ -46,6 +46,7 @@ import json
 import math
 import random
 import re
+import zlib
 from collections import Counter
 from pathlib import Path
 
@@ -90,6 +91,11 @@ def pick(rng, templates, **slots):
     req = rng.choice(templates)
     for key, value in slots.items():
         req = req.replace("{" + key + "}", str(value))
+    # a wording with a slot that its family does not set: chosen by the text itself, so the draws of rng (and with them
+    # every other row of a seed) stay the same
+    for key, values in (("m", MODELS), ("h", HOURS)):
+        if "{" + key + "}" in req:
+            req = req.replace("{" + key + "}", str(values[zlib.crc32(req.encode()) % len(values)]))
     return req
 
 
@@ -635,7 +641,7 @@ def validate_row(row):
     assert row["multi_step"] is (len(row["expected_tools"]) >= 2)
     assert row["fixture"] in FIXTURE_KINDS
     assert ("{JOB_ID}" in row["user_request"]) == (row["fixture"] is not None), row["id"]
-    left = set(re.findall(r"\{([A-Z_]+)\}", row["user_request"]))
+    left = set(re.findall(r"\{(\w+)\}", row["user_request"]))
     assert left <= {"JOB_ID"}, row["id"]
 
 

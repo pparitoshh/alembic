@@ -32,3 +32,23 @@ def test_modelfile():
 
 def test_template_placeholder_once():
     assert OLLAMA_TEMPLATE.count("@GEN_PREFIX@") == 1
+
+
+def test_a_killed_export_step_is_run_again(tmp_path, monkeypatch):
+    """A half-written GGUF had its final name, so the rerun skipped it as finished."""
+    from distillkit import export
+    target, runs = tmp_path / "model-Q8_0.gguf", []
+
+    def run(cmd, **kw):
+        runs.append(cmd)
+        cmd[-1].write_text("half" if len(runs) == 1 else "whole")
+        if len(runs) == 1:
+            raise KeyboardInterrupt
+    monkeypatch.setattr(export, "_run", run)
+    try:
+        export._run_to(target, lambda tmp: ["llama-quantize", tmp])
+    except KeyboardInterrupt:
+        pass
+    assert not target.exists() and not list(tmp_path.glob("model-*.gguf"))
+    export._run_to(target, lambda tmp: ["llama-quantize", tmp])
+    assert target.read_text() == "whole" and [p.name for p in tmp_path.iterdir()] == ["model-Q8_0.gguf"]

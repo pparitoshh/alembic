@@ -33,6 +33,7 @@ HEAD = f"#!/bin/bash\n#SBATCH -A {ACCOUNT}\n#SBATCH -p {PART}\n#SBATCH -c 1\n#SB
 live = SlurmLive(workdir=JOBS, confirm=lambda n, a: True)
 rng = random.Random(SEED)
 lock = threading.Lock()
+MINE = set()  # jobs this collector or its teacher submitted: the only ones the cleanup may cancel
 WORDS = ["alpha", "bravo", "cedar", "delta", "ember", "fjord", "garnet", "harbor", "indigo", "juniper", "kepler",
          "lumen", "marble", "nimbus", "onyx", "prism", "quartz", "raven", "sierra", "tundra", "umber", "vortex"]
 
@@ -53,12 +54,18 @@ class slot:
                     self.d = d
                     return self
                 except FileExistsError:
-                    if time.time() - d.stat().st_mtime > 1200:  # stale token of a killed collector
-                        d.rmdir()
+                    try:
+                        if time.time() - d.stat().st_mtime > 1200:  # stale token of a killed collector
+                            d.rmdir()
+                    except FileNotFoundError:  # given back in the meantime
+                        pass
             time.sleep(5)
 
     def __exit__(self, *a):
-        self.d.rmdir()
+        try:
+            self.d.rmdir()
+        except FileNotFoundError:  # taken over as stale
+            pass
 
 
 def name():
@@ -122,6 +129,7 @@ def new_sleeper():
     jn = name()
     r = live.submit_job(f"{HEAD}#SBATCH -t 00:05:00\n#SBATCH -J {jn}\n#SBATCH --begin=now+2hours\nsleep 60\n")
     assert r.get("submitted"), r
+    MINE.add(r["job_id"])
     return r["job_id"], jn
 
 
@@ -139,6 +147,15 @@ def args_of(c):
         return json.loads(a or "{}")
     except json.JSONDecodeError:
         return {}
+
+
+def names_cause(answer, jid, token):
+    """The answer names the cause. An exit code must stand alone as a number, next to 'exit', 'code' or 'status':
+    the job id alone contains most digits."""
+    a = answer.lower().replace(jid, "")
+    if not token.isdigit():
+        return token.lower() in a
+    return re.search(rf"(?:exit|code|status)\D{{0,20}}(?<!\d){token}(?!\d)", a) is not None
 
 
 def called(row, tool, **want):
@@ -186,7 +203,7 @@ def task(fx, fam):
         q = rng.choice([f"Job {jid} did not work. What went wrong?", f"Why did my job {jid} fail?",
                         f"Can you diagnose job {jid} for me?"])
         return fam, q, lambda r, j=jid, t=tok: (called(r, "read_job_log") or called(r, "job_accounting")) and \
-            t.lower() in (r["answer"] or "").lower()
+            names_cause(r["answer"] or "", j, t)
     if fam == "retrigger":
         jid, want = rng.choice(fx["fix"])
         q = rng.choice([f"Job {jid} has a typo in its command. Correct the script and submit it again.",
@@ -261,6 +278,8 @@ class Recorder(SlurmLive):
             self.log.append({"tool": name, "arguments": arguments, "error": str(e)})
             raise
         self.log.append({"tool": name, "arguments": arguments, "result": res})
+        if name == "submit_job" and isinstance(res, dict) and res.get("submitted"):
+            MINE.add(res["job_id"])
         return res
 
 
@@ -314,10 +333,19 @@ def attempt(i, fx, fam):
 FXF, FXL = out_dir / "fixtures.json", out_dir / "fixtures.lock"
 try:
     FXL.mkdir()  # the first collector of this run builds the shared fixtures
-    FXF.write_text(json.dumps(make_fixtures(3)))
 except FileExistsError:
     while not FXF.exists():
+        if time.time() - FXL.stat().st_mtime > 3600:  # its collector was killed
+            raise SystemExit(f"{FXF} is still missing after an hour: remove {FXL} and start again")
         time.sleep(10)
+else:
+    try:
+        part = FXF.with_suffix(".part")
+        part.write_text(json.dumps(make_fixtures(3)))
+        part.replace(FXF)  # the others never read half a file
+    except BaseException:
+        FXL.rmdir()  # let the next collector try
+        raise
 fx = json.loads(FXF.read_text())
 fx = {"fail": [tuple(x) for x in fx["fail"]], "fix": [tuple(x) for x in fx["fix"]], "done": fx["done"]}
 stats = {}
@@ -328,5 +356,5 @@ with ThreadPoolExecutor(CONC) as ex:
         s[1] += 1
 print(json.dumps(stats), flush=True)
 for j in live.list_queue().get("jobs", []):  # leftover sleepers from cancel tasks the teacher failed
-    if j["name"].split("-")[0] in WORDS and j["state"] in ("PENDING", "RUNNING"):
+    if j["job_id"].split("_")[0] in MINE and j["state"] in ("PENDING", "RUNNING"):
         live.cancel_job(j["job_id"])

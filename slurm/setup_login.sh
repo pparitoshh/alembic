@@ -25,7 +25,7 @@ done
 
 # llama.cpp for export: source tag (converter) + CPU release binaries (no compiler needed)
 if [ ! -x "$LLAMA_CPP/bin/llama-quantize" ]; then
-    git clone --depth 1 --branch "$LLAMA_CPP_TAG" https://github.com/ggml-org/llama.cpp "$LLAMA_CPP"
+    [ -d "$LLAMA_CPP/.git" ] || git clone --depth 1 --branch "$LLAMA_CPP_TAG" https://github.com/ggml-org/llama.cpp "$LLAMA_CPP"
     mkdir -p "$LLAMA_CPP/bin"
     curl -L "https://github.com/ggml-org/llama.cpp/releases/download/$LLAMA_CPP_TAG/llama-$LLAMA_CPP_TAG-bin-ubuntu-x64.tar.gz" \
         | tar -xz -C "$LLAMA_CPP/bin" --strip-components=1

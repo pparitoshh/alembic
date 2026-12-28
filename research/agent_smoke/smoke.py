@@ -131,7 +131,8 @@ def check(row, fx, sleeper):
     if t == "queue":
         return called(row, "list_queue")
     if t == "partition":
-        return called(row, "partition_info") and ("24" in a or "1-00:00:00" in a or "one day" in a) and "4" in a
+        return called(row, "partition_info") and ("24" in a or "1-00:00:00" in a or "one day" in a) \
+            and re.search(r"(?<![\d:-])4(?![\d:])", a) is not None  # not the 4 of "24 hours"
     if t == "gpus":
         return called(row, "gpu_availability")
     if t == "submit":
@@ -161,7 +162,8 @@ def check(row, fx, sleeper):
         wait([ids[0]])
         return ok_spec and "slurm_array_task_id" in script.lower()
     if t == "accounting":
-        return called(row, "job_accounting", job_id=fx["done"]) and "complet" in a
+        return called(row, "job_accounting", job_id=fx["done"]) and "complet" in a \
+            and not re.search(r"incomplete|(?:not|n't|never)\s+(?:\w+\s+)?complet", a)
     return False
 
 

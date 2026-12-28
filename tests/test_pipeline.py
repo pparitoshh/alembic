@@ -120,3 +120,68 @@ def test_verify_on_messages_rows(tmp_path):
     rejected = {r["id"]: r["reject_reason"] for r in read_jsonl(cfg.run_dir / "rejected.jsonl")}
     assert [r["id"] for r in kept] == ["b", "c"]  # same question text: several answers per question are kept
     assert rejected == {"a": "bad_flags"}
+
+
+def test_appender_keeps_rows_after_a_damaged_line_and_a_copy_of_the_file(tmp_path):
+    """Two requeued jobs once in the same file: rows after the broken line were dropped with it."""
+    path = tmp_path / "rows.jsonl"
+    path.write_text('{"id": 1}\n{"id": 2, "te{"id": 3}\n\n{"id": 4}\n{"id": 5}')
+    out = JsonlAppender(path)
+    assert [r["id"] for r in out.existing()] == [1, 4, 5]
+    assert '"te{"id": 3}' in (tmp_path / "damaged-rows.jsonl").read_text()
+    path.write_text('{"id": 1}')  # complete, but killed before the newline
+    out.existing()
+    out.append({"id": 2})
+    assert [r["id"] for r in read_jsonl(path)] == [1, 2]
+
+
+def test_appender_repairs_a_gzip_member_cut_off_by_a_kill(tmp_path):
+    path = tmp_path / "logprobs.jsonl.gz"
+    out = JsonlAppender(path)
+    for i in range(3):
+        out.append({"id": i, "tokens": ["é"] * 50})
+    path.write_bytes(path.read_bytes()[:-15])
+    out = JsonlAppender(path)
+    out.repair()
+    out.append({"id": 9})
+    assert [r["id"] for r in read_jsonl(path)] == [0, 1, 9]
+
+
+def test_write_jsonl_is_all_or_nothing_and_follows_links(tmp_path):
+    path, link = tmp_path / "rows.jsonl", tmp_path / "seed.jsonl"
+    write_jsonl(path, [{"id": "é"}])
+
+    def rows():
+        yield {"id": 2}
+        raise RuntimeError("killed")
+    with pytest.raises(RuntimeError):
+        write_jsonl(path, rows())
+    assert read_jsonl(path) == [{"id": "é"}] and [p.name for p in tmp_path.iterdir()] == ["rows.jsonl"]
+    link.symlink_to(path)
+    write_jsonl(link, [{"id": 3}])
+    assert link.is_symlink() and read_jsonl(path) == [{"id": 3}]
+
+
+def test_review_resumes_after_a_report_cut_off_by_a_kill(tmp_path, monkeypatch):
+    from distillkit import review
+    d = _cfg_dict(tmp_path)
+    cfg = Config.model_validate(d)
+    write_jsonl(cfg.run_dir / "generated.jsonl", [{"id": "a", "doc_id": "d"}, {"id": "b", "doc_id": "d"}])
+    out = review.reviews_path(cfg)
+    out.write_text('{"id": "a", "review": {"units": []}}\n{"id": "b", "rev')
+    monkeypatch.setattr(review, "source_for_record", lambda cfg, r, resolver=None: "source")
+    monkeypatch.setattr(review, "request_review", lambda reviewer, r, src, protocol: {"id": r["id"], "review": {"units": []}})
+    review.run(cfg, reviewer=object())
+    assert [r["id"] for r in read_jsonl(out)] == ["a", "b"]
+
+
+def test_verify_rejects_answers_cut_off_at_the_token_limit(tmp_path):
+    cfg = Config.model_validate(_cfg_dict(tmp_path))
+    cfg.run_dir.mkdir()
+    meta = {"doc_id": "d", "chunk_id": "d#0", "persona": "p", "task": "howto"}
+    write_jsonl(cfg.run_dir / "generated.jsonl", [
+        {"id": "a", **prose_row(meta, "How do I set a time limit for my job?", "Use --time and then"), "finish_reason": "length"},
+        {"id": "b", **prose_row(meta, "How do I ask for two GPUs on one node?", "Use --gpus-per-node=2.")}])
+    verify.run(cfg)
+    assert [r["id"] for r in read_jsonl(cfg.run_dir / "verified.jsonl")] == ["b"]
+    assert [r["reject_reason"] for r in read_jsonl(cfg.run_dir / "rejected.jsonl")] == ["answer_cut_off"]

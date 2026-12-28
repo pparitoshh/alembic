@@ -132,12 +132,13 @@ while true; do
         wait_reason="tail offered to another batch's next job"
     else
         if [ "$DRY" = 1 ] && [ -n "${DRY_QUEUE+x}" ]; then jobs=$(printf '%b' "$DRY_QUEUE")  # test: simulated 'jobid nodes' lines
+        else
         # One controller per account measures and submits at a time (Oct 25: two controllers both saw 5 free nodes
         # and both asked for 5, so one job sat pending and 3 nodes stayed idle). The lock is released after submitting.
         LOCKD=$S/ctl/.factory_lock_$USER
         until mkdir $LOCKD 2>/dev/null; do [ $(( $(date +%s) - $(stat -c %Y $LOCKD 2>/dev/null || date +%s) )) -gt 300 ] && rmdir $LOCKD 2>/dev/null; sleep $(( RANDOM % 5 + 2 )); done
         HAVE_LOCK=1; trap '[ "$HAVE_LOCK" = 1 ] && rmdir $LOCKD 2>/dev/null' EXIT
-        else jobs=$(squeue --me -h -p boost_usr_prod -o '%i %D' 2>/dev/null) || { sleep 60; continue; }; fi  # GPU jobs only: CPU-partition jobs (merges, serial) do not count against the debug QoS (Oct 25)
+        jobs=$(squeue --me -h -p boost_usr_prod -o '%i %D' 2>/dev/null) || { rmdir $LOCKD 2>/dev/null; HAVE_LOCK=0; sleep 60; continue; }; fi  # GPU jobs only: CPU-partition jobs (merges, serial) do not count against the debug QoS (Oct 25)
         njobs=$(grep -c . <<< "$jobs"); used=$(awk '{s += $2} END {print s + 0}' <<< "$jobs"); free=$(( 8 - used ))
         # Oct 26: yield only while a score job is pending or none runs (between pieces); a running score job with none
         # waiting leaves the second slot to this batch (an hour-long 3-node training otherwise kept 5 nodes idle).

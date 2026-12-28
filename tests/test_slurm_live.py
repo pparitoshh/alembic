@@ -767,7 +767,11 @@ def test_run_readonly_command_fills_in_the_user_name():
 
 
 @pytest.mark.parametrize(("command", "ok"), [("sacctmgr -P show assoc user=alice", True), ("scontrol -o show job 1", True),
-                                             ("sacctmgr -i delete user alice", False), ("sacctmgr -M show", True),
+                                             ("sacctmgr -i delete user alice", False), ("sacctmgr -M show", False),
+                                             # an option that takes "show" as its value hides the real command
+                                             ("scontrol -M show update JobId=1 TimeLimit=1", False),
+                                             ("scontrol -u show cancel 1", False), ("scontrol --clus show update JobId=1", False),
+                                             ("scontrol -Mc1 --details show job 1", True),
                                              ("scontrol update show=1", False), ("man scontrol", False)])
 def test_run_readonly_command_allows_options_before_show(command, ok):
     s, fake = live({"sacctmgr": (0, "x\n", ""), "scontrol": (0, "x\n", "")})
@@ -959,3 +963,176 @@ def test_submit_job_other_errors_get_no_budget_hint():
     s, _ = live({"mkdir": (0, "", ""), "sbatch": (1, "", "sbatch: error: Invalid generic resource (gres) specification\n")})
     r = s.execute("submit_job", {"script": "#!/bin/bash\n#SBATCH --gres=gpu:9\nhostname", "test_only": True})
     assert r == {"error": "sbatch: error: Invalid generic resource (gres) specification"}
+
+
+# --- code review, December 2026 --------------------------------------------------------------------------------------
+def test_job_names_with_a_pipe_do_not_break_the_tools():
+    """Slurm prints a '|' in a job name as it is, so the row has more fields than asked for."""
+    s, _ = live({"squeue&-R": (0, "12|a|b|alice|RUNNING|0:10\n", ""), "squeue&--me": (0, "12|a|b|RUNNING|p|0:10|1:00|None\n", ""),
+                 "scontrol&reservation": (0, RESERVATIONS, ""),
+                 "squeue": (0, "12|a|b|RUNNING|None|p|1|0:10|1:00|n1|N/A\n", ""),
+                 "sacct": (0, "12|a|b|FAILED|1:0|00:01:00|2026-12-01T09:00:00|p\n", "")})
+    status = s.execute("job_status", {"job_id": "12"})
+    assert status["name"] == "a|b" and status["state"] == "RUNNING" and status["node_list"] == "n1"
+    job = s.execute("list_queue", {})["jobs"][0]
+    assert job["name"] == "a|b" and job["partition"] == "p"
+    assert s.execute("reservation_info", {})["reservations"][0]["jobs"][0] == {
+        "job_id": "12", "name": "a|b", "user": "alice", "state": "RUNNING", "time": "0:10"}
+    assert s.execute("recent_jobs", {})["jobs"][0]["state"] == "FAILED"
+
+
+def test_accounting_survives_words_instead_of_times_and_an_empty_state():
+    s, _ = live({"sacct": (0, "7|t|TIMEOUT|0:0|p|01:00:00|Partition_Limit|n1||00:10:00|4|cpu=4,mem=120G|\n", "")})
+    a = s.execute("job_accounting", {"job_id": "7"})
+    assert a["time_limit"] == "Partition_Limit" and "time_limit_used" not in a
+    s, _ = live({"sacct": (0, "7|t|||p||||||||\n", "")})
+    assert s.execute("job_accounting", {"job_id": "7"})["state"] == "UNKNOWN"
+
+
+@pytest.mark.parametrize("text, seconds", [("1-02:03:04", 93784), ("02:03:04", 7384), ("03:04.5", 184.5), ("45", 45),
+                                           ("UNLIMITED", 0), ("Partition_Limit", 0), ("INVALID", 0), ("", 0), (None, 0)])
+def test_slurm_durations(text, seconds):
+    assert slurm_live._secs(text) == seconds
+
+
+def test_memory_efficiency_counts_every_task():
+    """MaxRSS is one task. 8 tasks of 10 GB in 100 GB looked like 10% used, and led to advice to ask for less."""
+    rows = ("7|mpi|COMPLETED|0:0|p|01:00:00|02:00:00|n1||08:00:00|8|cpu=8,mem=100G|\n"
+            "7.batch|batch|COMPLETED|0:0||01:00:00||n1|1G|00:00:01|8||1\n"
+            "7.0|mpi|COMPLETED|0:0||01:00:00||n1|10G|08:00:00|8||8\n")
+    s, fake = live({"sacct": (0, rows, "")})
+    a = s.execute("job_accounting", {"job_id": "7"})
+    assert a["max_rss"] == "10.0 GB" and a["memory_efficiency"] == "80%" and "8 tasks" in a["memory_note"]
+    assert "NTasks" in fake.calls[0][0][-1]
+
+
+@pytest.mark.parametrize("state, free", [("idle", 4), ("mix", 4), ("idle~", 4), ("drng", 0), ("drain", 0), ("idle*", 0),
+                                         ("mix$", 0), ("down*", 0), ("unk", 0), ("resv", 0), ("mix-", 4)])
+def test_gpus_on_unusable_nodes_are_not_free(state, free):
+    s, _ = live({"sinfo": (0, f"n1 gpu gpu:a100:4 gpu:a100:0 {state}\n", "")})
+    r = s.execute("gpu_availability", {})
+    assert r["partitions"][0]["gpus_free"] == free and r["free_gpus_by_type"] == {"a100": free}
+
+
+def test_free_gpus_by_type_counts_a_shared_node_once_and_keeps_types_apart():
+    out = ("n1 gpu gpu:a100:4 gpu:a100:1 mix\nn1 debug gpu:a100:4 gpu:a100:1 mix\n"
+           "n2 gpu gpu:h100:2,gpu:mig:4 gpu:h100:2,gpu:mig:1 mix\n")
+    s, _ = live({"sinfo": (0, out, "")})
+    r = s.execute("gpu_availability", {})
+    assert r["free_gpus_by_type"] == {"a100": 3, "h100": 0, "mig": 3}
+    assert {p["partition"]: p["gpus_free"] for p in r["partitions"]} == {"gpu": 6, "debug": 3}
+
+
+def test_gpus_without_a_type_that_are_in_use_are_not_free():
+    s, _ = live({"sinfo": (0, "n1 gpu gpu:4 gpu:(null):3(IDX:0-2) mix\n", "")})  # read as 0 in use
+    r = s.execute("gpu_availability", {})
+    assert r["partitions"][0]["gpus_free"] == 1 and r["free_gpus_by_type"] == {"gpu": 1}
+
+
+def test_a_job_that_just_finished_can_be_requeued_and_an_old_one_is_refused_before_asking():
+    asked = []
+    s, fake = live({"squeue&-t all": (0, "9\n", ""), "squeue": (0, "", ""), "scontrol&requeue": (0, "", "")},
+                   confirm=lambda n, a: asked.append(n) or True)
+    assert s.execute("requeue_job", {"job_id": "9"})["requeue"] is True and asked == ["requeue_job"]
+    s, fake = live({"squeue": (0, "", "")}, confirm=lambda n, a: asked.append(n) or True)
+    assert "submit its script again" in s.execute("requeue_job", {"job_id": "9"})["error"] and len(asked) == 1
+
+
+def test_a_bad_new_value_is_refused_before_asking():
+    asked = []
+    s, _ = live({"squeue": (0, "9\n", "")}, confirm=lambda n, a: asked.append(n) or True)
+    r = s.execute("update_job", {"job_id": "9", "field": "TimeLimit", "value": "1; rm x"})
+    assert "invalid value" in r["error"] and not asked
+
+
+@pytest.mark.parametrize("tool, args", [("submit_job", {"script": "#!/bin/bash\n"}), ("cancel_job", {"job_id": "9"}),
+                                        ("hold_job", {"job_id": "9"}),
+                                        ("update_job", {"job_id": "9", "field": "QOS", "value": "x"})])
+def test_an_action_without_an_answer_is_neither_done_nor_not_done(tool, args):
+    late = (124, "", "timed out after 60s")
+    s, _ = live({"mkdir": (0, "", ""), "sbatch": late, "scancel": late, "scontrol": late, "squeue": (0, "9\n", "")})
+    r = s.execute(tool, args)
+    line = assistant.action_status(tool, r)
+    assert r["unclear"] and "may or may not have happened" in line and "done" not in line
+
+
+def test_logs_with_progress_bars_and_very_long_lines_stay_small():
+    show = (0, "   StdErr=/w/my logs/a.err\n   StdIn=/dev/null\n   StdOut=/w/a.out\n", "")
+    s, fake = live({"scontrol&show": show, "tail": (0, "start\n 10%\r 50%\r100%\nerror: x\r\n", "")})
+    r = s.execute("read_job_log", {"job_id": "5"})
+    assert r["file"] == "/w/my logs/a.err" and r["lines"] == ["start", "100%", "error: x"] and "truncated" not in r
+    s, _ = live({"scontrol&show": show, "tail": (0, "x" * 1_000_000 + "\nKilled\n", "")})
+    r = s.execute("read_job_log", {"job_id": "5"})
+    assert len(json.dumps(r)) < 9000 and r["lines"][-1] == "Killed" and "last 8,000" in r["truncated"]
+
+
+def test_a_long_queue_is_cut_and_says_so():
+    s, _ = live({"squeue": (0, "".join(f"{i}|j|PENDING|p|0:00|1:00|Priority\n" for i in range(200)), "")})
+    r = s.execute("list_queue", {})
+    assert len(r["jobs"]) == 50 and r["total_jobs"] == 200 and "first 50 of 200" in r["note"]
+
+
+def test_recent_jobs_reports_the_days_it_searched():
+    s, fake = live({"sacct": (0, "", "")})
+    assert s.execute("recent_jobs", {"days": 5000})["note"] == "no jobs in the last 60 days"
+
+
+@pytest.mark.parametrize("filters, expected", [
+    (["grep -iE 'failed|x'", "wc -l"], ["4"]), (["grep -vi completed", "head -1"], ["3|job3|FAILED"]),
+    (["tail -n 0"], []), (["grep -F '|job3|'"], ["3|job3|FAILED"]),
+])
+def test_pipe_filter_joined_options(filters, expected):
+    text, note = slurm_live._apply_filters(OUT12, filters)
+    assert text.splitlines() == expected and note is None
+
+
+def test_pipe_filter_options_that_are_not_applied_are_named():
+    text, note = slurm_live._apply_filters(OUT12, ["grep -c FAILED"])  # gave the lines as if they were the count
+    assert "grep -c FAILED" in note and len(text.splitlines()) == 12
+
+
+def test_commands_never_read_the_users_terminal(monkeypatch):
+    seen = {}
+
+    class P:
+        returncode, stdout, stderr = 0, "", ""
+    monkeypatch.setattr(slurm_live.subprocess, "run", lambda cmd, **kw: (seen.update(kw), P())[1])
+    SlurmLive().run(["squeue"])
+    assert seen["input"] == ""  # None would hand ssh the terminal, and with it the user's next question
+
+
+def test_an_unreachable_login_node_stops_before_the_first_question(monkeypatch):
+    class P:
+        returncode, stdout, stderr = 255, "", "ssh: Could not resolve hostname leonrado: nodename nor servname provided"
+    monkeypatch.setattr(slurm_live.subprocess, "run", lambda cmd, **kw: P())
+    with pytest.raises(SystemExit, match="Could not resolve hostname leonrado"):
+        assistant.ensure_login(SlurmLive(ssh="leonrado"))
+
+
+def test_a_jobs_dir_with_spaces_is_quoted_and_the_home_directory_still_expands():
+    s, fake = live({"mkdir": (0, "", ""), "sbatch": (0, "1\n", "")})
+    s.workdir = "~/my jobs"
+    assert s.execute("submit_job", {"script": "#!/bin/bash\n"})["submitted"]
+    assert "cd ~/'my jobs' && sbatch" in fake.calls[-1][0][-1]
+
+
+def test_unreadable_cluster_output_does_not_end_the_chat(tmp_path, monkeypatch):
+    s, _ = live({"scontrol": (0, "PartitionName=p TotalNodes=many\n", ""), "sinfo": (0, "", "")})
+    bot = assistant.Assistant(tmp_path, docs=False, slurm=s)
+    turns = iter([[{"tool_calls": [{"name": "partition_info", "arguments": {}}]}], ["Sorry."]])
+    monkeypatch.setattr(bot, "_stream", lambda messages: next(turns))
+    assert bot.ask("partitions?", out=StringIO())[0] == "Sorry."
+    assert "could not read the cluster's answer" in next(m["content"] for m in bot.history if m["role"] == "tool")
+
+
+def test_old_tool_results_make_room_in_a_long_turn(tmp_path, monkeypatch):
+    s, _ = live({"squeue": (0, "", "")})
+    monkeypatch.setattr(s, "execute", lambda name, args: {"text": "y" * 15000})
+    bot = assistant.Assistant(tmp_path, docs=False, slurm=s)
+    turns = iter([[{"tool_calls": [{"name": "list_queue", "arguments": {}}]}]] * 4 + [["done"]])
+    sizes = []
+    monkeypatch.setattr(bot, "_stream", lambda messages: (sizes.append(sum(len(m["content"]) for m in messages)), next(turns))[1])
+    bot.ask("look around", out=StringIO())
+    assert max(sizes) <= bot.TURN_CHARS + 200
+    results = [m["content"] for m in bot.history if m["role"] == "tool"]
+    assert results[0] == assistant.OLD_RESULT and len(results[-1]) > 15000  # the newest one is kept

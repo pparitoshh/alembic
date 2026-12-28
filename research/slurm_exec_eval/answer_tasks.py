@@ -24,7 +24,9 @@ def ask(t):
 
 
 rows = [json.loads(l) for l in open(tasks)]
-with ThreadPoolExecutor(16) as ex, open(out, 'w') as f:
-    for r in ex.map(ask, rows):
+with ThreadPoolExecutor(16) as ex:
+    answers = list(ex.map(ask, rows))  # a failed request stops here: no partial file that grade.py would score
+with open(out, 'w') as f:
+    for r in answers:
         f.write(json.dumps(r, ensure_ascii=False) + '\n')
 print('answered', len(rows), served)

@@ -218,7 +218,7 @@
     "rules_hit": "3/3",
     "forbidden": [],
     "slurm": "ok",
-    "slurm_output": "JOBID PARTITION     NAME     USER ST       TIME  NODES NODELIST(REASON)\n  62392675_[1-2%1] lrd_all_s  fixture a08trc09 P |         62381352 lrd_all_v  en_bake mdurso00 PD       0:00      1 (Dependency)\n          62392493 lrd_all_v claude_c cdo",
+    "slurm_output": "JOBID PARTITION     NAME     USER ST       TIME  NODES NODELIST(REASON)\n  62392675_[1-2%1] lrd_all_s  fixture a08trc09 P | (output removed: it listed other users' jobs)",
     "answer": "To list only your own jobs that are still pending, use the `squeue` command with the following options:\n\n```bash\nsqueue -u $USER -t PENDING\n```\n\n### Explanation:\n- `-u $USER`: Filters jobs for the current user (replaces `$USER` with your username).\n- `-t PENDING`: Shows only jobs in the \"PENDING\" state.\n\nThis command works on most Slurm clusters and will display only your pending jobs."
    },
    {
@@ -308,7 +308,7 @@
     "rules_hit": "0/2",
     "forbidden": [],
     "slurm": "rejected",
-    "slurm_output": "sbatch: error: Unable to open file myjob.sh | sbatch: error: Unable to open file myjob.sh | scancel is graded by the rules only (it would cancel the fixtures) | sbatch: error: Unable to open file myjob.sh | sbatch: error: Batch script is empty! |         62381352 lrd_all_v  en_bake mdurso00 PD       0:00      1 (Dependency)\n          62392493 lrd_all_v claude_c cdothuan  R       6:55      1 viz15\n       ",
+    "slurm_output": "sbatch: error: Unable to open file myjob.sh | sbatch: error: Unable to open file myjob.sh | scancel is graded by the rules only (it would cancel the fixtures) | sbatch: error: Unable to open file myjob.sh | sbatch: error: Batch script is empty! | (output removed: it listed other users' jobs)",
     "answer": "To limit the number of concurrently running tasks in a job array to 5, you can use the `--array` option with the `--array=1-999%5` syntax when submitting the job.\n\nHowever, if the job array **999** has already been submitted, you cannot directly modify its concurrency limit using `sbatch` or `squeue`. Instead, you must **resubmit** the job with the correct array specification.\n\nAssuming you are using Slurm and the job array was originally submitted as:\n\n```bash\nsbatch --array=1-999 myjob.sh\n```\n\nTo change it so that at most 5 tasks run at once, resubmit with:\n\n```bash\nsbatch --array=1-999%5 myjob.sh\n```\n\n### Explanation:\n- `1-999`: Specifies the range of tasks in the array.\n- `%5`: Limits the number of simultaneously running tasks to 5.\n\n> \u2705 **Note**: This only works if the job is not already running. If the job is already submitted, you must cancel it and resubmit with the correct `%` limit.\n\n### To check current job status:\n```bash\nsqueue -j <job_id>\n```\n\nReplace `<job_id>` with the actual job ID (e.g., 999).\n\n### To cancel and resubmit:\n```bash\nscancel 999\nsbatch --array=1-999%5 myjob.sh\n```\n\nThis ensures the new job array runs at most 5 tasks at a time."
    }
   ]
