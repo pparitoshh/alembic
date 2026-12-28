@@ -42,7 +42,7 @@ def run(cfg: Config) -> Path:
     reviews, review_errors = {}, {}
     if vcfg.grounding_reviews:
         try:
-            for line in vcfg.grounding_reviews.read_text().splitlines():
+            for line in vcfg.grounding_reviews.read_text(encoding='utf-8').split('\n'):
                 if not line.strip():
                     continue
                 report = json.loads(line)
@@ -68,6 +68,8 @@ def run(cfg: Config) -> Path:
             continue
         if not q or not a or len(a) > vcfg.max_answer_chars:
             reason = "empty_or_too_long"
+        elif r.get("finish_reason") == "length":
+            reason = "answer_cut_off"  # the student would learn to stop in the middle of an answer
         if reason is None and q not in kept_questions:
             sh = _shingles(q)
             if any(_jaccard(sh, e) >= vcfg.dedup_threshold for e in eval_shingles):

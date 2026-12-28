@@ -246,3 +246,15 @@ def test_check_version_change_requires_fresh_run_before_client(planned, monkeypa
     with pytest.raises(ValueError, match="generation manifest differs"):
         generate.run(cfg)
     assert before == {p.name: p.read_bytes() for p in cfg.run_dir.iterdir()}
+
+
+@pytest.mark.parametrize("mode", ["prose", "none"])
+def test_answers_cut_off_at_the_token_limit_are_marked(planned, monkeypatch, mode):
+    cfg, _, entry = planned
+    entry["mode"] = mode
+    write_plan(cfg, [entry])
+    teacher_fixture(monkeypatch, ["What does the synthetic scanner count establish?"])
+    monkeypatch.setattr(generate.Teacher, "complete",
+                        lambda self, messages, **kwargs: Completion("It establishes that the", finish_reason="length"))
+    generate.run(cfg)
+    assert read_jsonl(cfg.run_dir / "generated.jsonl")[0]["finish_reason"] == "length"

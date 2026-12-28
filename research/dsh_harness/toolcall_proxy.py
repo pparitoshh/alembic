@@ -11,13 +11,14 @@ counts only inside a code fence or inline backticks, so a prose mention stays an
 candidate that repeats an earlier assistant tool_calls entry of the same request is skipped, so a
 finished loop does not start again.
 
-Standard library only (http.server, urllib, json, re). Logs go to stderr only. The proxy listens on
+Standard library only (http.server, http.client, urllib, json, re). Logs go to stderr only. The proxy listens on
 127.0.0.1 only.
 
 Run: PYTHONPATH=src python research/dsh_harness/toolcall_proxy.py [--port 11435] [--upstream http://127.0.0.1:11434]
 Then point dsh at http://127.0.0.1:<port>/v1.
 """
 import argparse
+import http.client
 import json
 import re
 import secrets
@@ -306,7 +307,7 @@ class Proxy(BaseHTTPRequestHandler):
                 return reply.status, reply.headers.get("Content-Type", "application/json"), reply.read()
         except urllib.error.HTTPError as e:
             return e.code, e.headers.get("Content-Type", "application/json"), e.read()
-        except OSError as e:
+        except (OSError, http.client.HTTPException) as e:  # the second: an answer that broke off
             payload = json.dumps({"error": {"message": f"upstream {self.upstream} unreachable: {e}"}}).encode()
             return 502, "application/json", payload
 
@@ -323,11 +324,23 @@ class Proxy(BaseHTTPRequestHandler):
         status, content_type, payload = self._forward(body)
         self._answer(status, content_type, payload)
 
+    def _from_a_website(self):
+        """True (and answered with 403) for a request that a web page of another site sent. Ollama refuses those itself,
+        but the proxy does not forward the Origin header: without this check any page could pull or replace models."""
+        origin = self.headers.get("Origin")
+        if origin is None or re.fullmatch(r"https?://(?:localhost|127\.0\.0\.1|\[::1\])(?::\d+)?", origin):
+            return False
+        self._answer(403, "application/json", b'{"error": {"message": "requests from other websites are refused"}}')
+        return True
+
     def do_GET(self):
-        self._passthrough(None)
+        if not self._from_a_website():
+            self._passthrough(None)
 
     def do_POST(self):
         body = self._read_body()
+        if self._from_a_website():
+            return
         if self.path.split("?", 1)[0] != "/v1/chat/completions":
             self._passthrough(body)
             return

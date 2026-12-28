@@ -173,3 +173,15 @@ def test_review_resumes_after_a_report_cut_off_by_a_kill(tmp_path, monkeypatch):
     monkeypatch.setattr(review, "request_review", lambda reviewer, r, src, protocol: {"id": r["id"], "review": {"units": []}})
     review.run(cfg, reviewer=object())
     assert [r["id"] for r in read_jsonl(out)] == ["a", "b"]
+
+
+def test_verify_rejects_answers_cut_off_at_the_token_limit(tmp_path):
+    cfg = Config.model_validate(_cfg_dict(tmp_path))
+    cfg.run_dir.mkdir()
+    meta = {"doc_id": "d", "chunk_id": "d#0", "persona": "p", "task": "howto"}
+    write_jsonl(cfg.run_dir / "generated.jsonl", [
+        {"id": "a", **prose_row(meta, "How do I set a time limit for my job?", "Use --time and then"), "finish_reason": "length"},
+        {"id": "b", **prose_row(meta, "How do I ask for two GPUs on one node?", "Use --gpus-per-node=2.")}])
+    verify.run(cfg)
+    assert [r["id"] for r in read_jsonl(cfg.run_dir / "verified.jsonl")] == ["b"]
+    assert [r["reject_reason"] for r in read_jsonl(cfg.run_dir / "rejected.jsonl")] == ["answer_cut_off"]

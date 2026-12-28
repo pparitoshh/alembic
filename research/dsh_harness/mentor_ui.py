@@ -192,7 +192,7 @@ def score_case(run, case, sessions):
         "tool_calls": tools,
         "expected_hit": hit,
         "expected_visible": visible,
-        "recall": len(hit) / len(visible) if visible else None,
+        "recall": sum(a in names for a in visible) / len(visible) if visible else None,  # submit_job may hit, but is not in visible
         "fake_tool_calls": fake_tool_calls(events),
         "tool_errors": tool_errors(events),
         "empty_answer": len(texts[-1] if texts else "") < 200,
