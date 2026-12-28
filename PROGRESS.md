@@ -49,7 +49,9 @@ where noted.
 - **Release scripts** (`curiosity_b300`, `curiosity_pipeline`; tried with stand-in programs): a cut-off GGUF counted as
   finished; a repeated push skipped a version; an incomplete judge run still gave a result; internal run names and paths went
   into the published JSON files; the card said 200 Slurm questions where the evaluation uses 146.
-- **Known problems with published numbers (nothing recomputed):** 21/30 real-Slurm tasks is probably too low
+- **Real-Slurm tasks with the fixed grader:** ClusterPilot-4B 1.3 scores 26/30 (21/30 before), reported by Vaibhav from a
+  run on a cluster. Same model, fairer grading; result files to follow, other models not graded again.
+- **Known problems with published numbers:** the real-Slurm scores of the other models are too low
   (`research/slurm_exec_eval/README.md`); training batches v5 and v7 hold Aalto and Open MPI pages, so round 15 is not clean on
   those held-out questions; the 10 agent smoke tasks are close to the agent's training tasks;
   `data/eval/dev_v3/validate_release.py` fails since `evaluate.py` changed on Oct 28.
