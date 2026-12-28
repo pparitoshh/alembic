@@ -2,6 +2,7 @@
 import importlib.util
 import io
 import json
+import socket
 import sqlite3
 
 import pytest
@@ -634,6 +635,11 @@ def test_about_lists_only_what_this_session_can_do():
     ({"valid": True, "message": "Job 5 to start at now"}, "submit_job: test only, nothing submitted (Job 5 to start at now)"),
     ({"error": "sbatch: error: Invalid partition name specified\nsbatch: error: Batch job submission failed"},
      "submit_job: not done (sbatch: error: Invalid partition name specified)"),
+    # a refused scancel or scontrol has no "error" key: the app said "done" for it
+    ({"cancelled": False, "message": "scancel: error: Kill job error on job id 5: Access denied"},
+     "submit_job: not done (scancel: error: Kill job error on job id 5: Access denied)"),
+    ({"updated": False, "message": "Requested time limit is invalid"}, "submit_job: not done (Requested time limit is invalid)"),
+    ({"hold": False, "message": ""}, "submit_job: not done (the cluster refused it)"),
 ])
 def test_action_status_line(result, line):
     from distillkit.assistant import action_status
@@ -882,3 +888,260 @@ def test_promise_without_action_gets_a_note(tmp_path):
     out = io.StringIO()
     bot.ask('Submit this job for me:\n#!/bin/bash\n#SBATCH -t 00:05:00\nhostname', out=out)
     assert 'no action was run for this request' in out.getvalue()
+
+
+# --- code review, December 2026 --------------------------------------------------------------------------------------
+CREATE_CONNECTION = socket.create_connection  # before conftest.py blocks it
+
+
+@pytest.fixture
+def http_server(monkeypatch):
+    """start(handler class) -> base URL of a server on a free port. Opens conftest.py's network block for 127.0.0.1 only."""
+    import http.server
+    import threading
+    servers = []
+
+    def local_only(connect):
+        def guarded(*args, **kwargs):
+            address = next(a for a in args if isinstance(a, tuple))
+            if address[0] != '127.0.0.1':
+                raise RuntimeError(f'network access in tests is blocked: {address}')
+            return connect(*args, **kwargs)
+        return guarded
+    monkeypatch.setattr(socket.socket, 'connect', local_only(socket.socket.__base__.connect))
+    monkeypatch.setattr(socket, 'create_connection', local_only(CREATE_CONNECTION))
+
+    def start(handler):
+        handler.log_message = lambda self, *a: None
+        server = http.server.ThreadingHTTPServer(('127.0.0.1', 0), handler)
+        server.daemon_threads = True
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        servers.append(server)
+        return f'http://127.0.0.1:{server.server_address[1]}'
+    yield start
+    for server in servers:
+        server.shutdown()
+        server.server_close()
+
+
+def _file_server(data, sent, etag='"v1"', cut=10_000):
+    """Serves data, but breaks off every answer after `cut` bytes; honours Range."""
+    from http.server import BaseHTTPRequestHandler
+
+    class Handler(BaseHTTPRequestHandler):
+        def do_GET(self):
+            start = int((self.headers.get('Range') or 'bytes=0-')[6:-1])
+            sent.append((start, self.headers.get('If-Range')))
+            self.send_response(206 if start else 200)
+            self.send_header('Content-Length', str(len(data) - start))
+            if etag:
+                self.send_header('ETag', etag)
+            self.end_headers()
+            self.wfile.write(data[start:start + cut])
+    return Handler
+
+
+def test_a_broken_off_download_is_resumed_not_accepted(tmp_path, http_server):
+    data, sent = bytes(range(256)) * 100, []
+    dest = tmp_path / 'm.gguf'
+    assistant._download(http_server(_file_server(data, sent)) + '/m.gguf', dest, wait=0)
+    assert dest.read_bytes() == data and sent == [(0, None), (10_000, '"v1"'), (20_000, '"v1"')]
+    assert [p.name for p in tmp_path.iterdir()] == ['m.gguf']
+
+
+def test_a_download_that_stays_incomplete_is_an_error_and_keeps_the_old_file(tmp_path, http_server):
+    dest, sent = tmp_path / 'documents.sqlite', []
+    dest.write_bytes(b'old index')
+    url = http_server(_file_server(b'x' * 50_000, sent, etag=None))
+    with pytest.raises(OSError, match='could not download documents.sqlite completely'):
+        assistant._download(url + '/documents.sqlite', dest, tries=2, wait=0)
+    assert dest.read_bytes() == b'old index' and [p.name for p in tmp_path.iterdir()] == ['documents.sqlite']
+    assert [start for start, _ in sent] == [0, 0]  # without an ETag it starts again instead of joining two versions
+
+
+@pytest.mark.parametrize('content, name, reason', [
+    (b'%PDF-1.4 broken', 'guide.pdf', 'cannot read guide.pdf|needs pypdf'), (b'PK\x03\x04\0\0word', 'guide.txt', 'not a text file'),
+    (None, 'missing.md', 'no such file')])
+def test_unreadable_documents_give_a_reason_and_keep_the_chat_alive(tmp_path, content, name, reason):
+    bot = assistant.Assistant(tmp_path)
+    if content is not None:
+        (tmp_path / name).write_bytes(content)
+    with pytest.raises(assistant.DocumentError, match=reason):
+        bot.add(tmp_path / name)
+    with pytest.raises(SystemExit, match=reason):  # not a traceback
+        assistant.main(['--index', str(tmp_path), '--add', str(tmp_path / name), 'question'])
+
+
+GUIDE = b'# Kestrel\n\nThe partition gpu-long on Kestrel allows 48 hours and four GPUs per node; use account abc.'
+
+
+def test_a_failed_new_version_keeps_the_document_indexed_before(tmp_path):
+    from distillkit import assistant_web as web
+    bot = assistant.Assistant(tmp_path)
+    web.save_upload(bot, 'guide.md', GUIDE)
+    for data in (b'   ', b'\0\0\0'):  # no text, not a text file
+        with pytest.raises(ValueError):
+            web.save_upload(bot, 'guide.md', data)
+    assert web.user_documents(bot) == [('guide.md', 1)] and bot.search('Kestrel partition')
+    assert (tmp_path / 'uploads' / 'guide.md').read_bytes() == GUIDE
+    assert [p.name for p in (tmp_path / 'uploads').iterdir()] == ['guide.md']
+
+
+def test_usage_only_chunks_and_cut_off_streams(tmp_path, http_server):
+    from http.server import BaseHTTPRequestHandler
+
+    class Model(BaseHTTPRequestHandler):
+        cut = False
+
+        def do_POST(self):
+            self.rfile.read(int(self.headers['Content-Length']))
+            body = (b'data: {"choices":[{"delta":{"content":"hi"}}]}\n\ndata: {"choices":[],"usage":{"total_tokens":5}}\n\n'
+                    b'data: [DONE]\n\n')
+            self.send_response(200)
+            self.send_header('Transfer-Encoding', 'chunked')
+            self.end_headers()
+            self.wfile.write(f'{len(body) + (50 if Model.cut else 0):x}\r\n'.encode() + body)
+            if not Model.cut:
+                self.wfile.write(b'\r\n0\r\n\r\n')
+            self.close_connection = True
+    bot = assistant.Assistant(tmp_path, docs=False, openai=http_server(Model))
+    assert bot.safe_ask('What is a login node?', io.StringIO())[0] == 'hi'
+    Model.cut, before, out = True, list(bot.history), io.StringIO()
+    assert bot.safe_ask('And a compute node?', out) is None  # http.client.IncompleteRead is not an OSError
+    assert 'broke off' in out.getvalue() and bot.history == before
+
+
+def test_ctrl_c_stops_the_answer_not_the_chat(tmp_path, monkeypatch):
+    bot = assistant.Assistant(tmp_path, docs=False)
+
+    def interrupted(messages):
+        yield 'Use sba'
+        raise KeyboardInterrupt
+    monkeypatch.setattr(bot, '_stream', interrupted)
+    out = io.StringIO()
+    assert bot.safe_ask('How do I submit?', out) is None
+    assert 'stopped' in out.getvalue() and [m['role'] for m in bot.history] == ['system']
+
+
+@pytest.mark.parametrize('arguments', ['[]', '"text"', '{"query": null}', '{"query": 5}', 'not json'])
+def test_malformed_search_arguments_do_not_crash(tmp_path, monkeypatch, arguments):
+    bot = assistant.Assistant(_indexes(tmp_path), tools=True, openai='http://127.0.0.1:1/v1')
+    turns = iter([[{'tool_calls': [{'name': 'search_docs', 'arguments': arguments}]}], ['ok']])
+    monkeypatch.setattr(bot, '_stream', lambda messages: next(turns))
+    assert bot.ask('How do I request GPUs on LUMI?', out=io.StringIO())[0] == 'ok'
+
+
+def test_an_empty_answer_gets_a_note(tmp_path, monkeypatch):
+    bot = assistant.Assistant(tmp_path, docs=False)
+    monkeypatch.setattr(bot, '_stream', lambda messages: iter(['']))
+    out = io.StringIO()
+    bot.ask('What does sinfo print?', out=out)
+    assert 'empty answer' in out.getvalue()
+
+
+def test_sites_missing_from_the_installed_index_count_as_uncovered(tmp_path):
+    """The published index holds Slurm, LUMI and CSC pages and a note about Leonardo. The app treated every site it can
+    route to as covered, so an invented MareNostrum partition came without a warning."""
+    note = 'https://huggingface.co/VaibhavKKM/hpc-assistant-qwen3-4b/blob/main/index/notes/leonardo_basics.md'
+    _index(tmp_path / 'documents.sqlite', [('https://slurm/sbatch', 'Slurm', 'sbatch submits a batch script to a partition.'),
+                                           ('https://docs.lumi/gpu', 'LUMI', 'GPU partition standard-g on LUMI.'),
+                                           (note, 'Slurm', 'Leonardo partition boost_usr_prod.')], 'site')
+    _index(tmp_path / 'factory_docs.sqlite', [('https://docs.csc.fi/', 'LUMI AI Factory', 'Mahti partition gpusmall.')], 'factories')
+    bot = assistant.Assistant(tmp_path)
+
+    def note_for(question):
+        bot.uncovered = None
+        text, _ = bot.prompt(question)
+        assert (bot.uncovered is None) == ('does not cover' not in text)
+        return bot.uncovered
+    assert note_for('Which partition do I use on MareNostrum 5?') == 'MareNostrum'
+    assert note_for('Which partition do I use on jupiter?') == 'JUPITER'
+    assert note_for('Which partition do I use on marconi?') == 'Marconi'
+    for covered in ('LUMI', 'Leonardo', 'CINECA', 'Mahti', 'my cluster'):
+        assert note_for(f'Which partition do I use on {covered}?') is None, covered
+    assert note_for('Does Slurm support an AMD Vega GPU partition?') is None
+    full = assistant.Assistant(_indexes(tmp_path / 'full') if (tmp_path / 'full').mkdir() is None else None)
+    full.prompt('Which partition do I use on JUWELS?')
+    assert full.uncovered is None  # an index with that site's documentation covers it
+
+
+# the web page answers only itself: any website can send requests to 127.0.0.1
+@pytest.mark.parametrize('host, origin, ok', [
+    ('127.0.0.1:8765', None, True), ('127.0.0.1:8765', 'http://127.0.0.1:8765', True),
+    ('localhost:9000', 'http://localhost:9000', True), ('[::1]:8765', 'http://[::1]:8765', True), (None, None, True),
+    ('127.0.0.1:8765', 'https://evil.example', False), ('127.0.0.1:8765', 'null', False),
+    ('127.0.0.1:8765', 'http://127.0.0.1:3000', False),  # another program's page on this machine
+    ('evil.example:8765', 'http://evil.example:8765', False), ('evil.example', None, False),  # DNS rebinding
+])
+def test_same_site(host, origin, ok):
+    from distillkit.assistant_web import same_site
+    assert same_site(host, origin) is ok
+
+
+def _request(url, path, body=None, **headers):
+    import http.client
+    conn = http.client.HTTPConnection(url.removeprefix('http://'), timeout=10)
+    conn.request('GET' if body is None else 'POST', path, body, {k.replace('_', '-'): v for k, v in headers.items()})
+    r = conn.getresponse()
+    text = r.read().decode()
+    conn.close()
+    return r.status, text
+
+
+def test_web_page_refuses_other_sites_and_answers_every_request(tmp_path, http_server, monkeypatch, capsys):
+    from distillkit import assistant_web as web
+    bot, asked = assistant.Assistant(tmp_path), []
+
+    def ask(question, out):
+        asked.append(question)
+        if question == 'crash':
+            raise RuntimeError('boom')
+        out.write('fine')
+    monkeypatch.setattr(bot, 'safe_ask', ask)
+    url = http_server(web.make_handler(bot))
+    for path in ('/api/ask', '/api/upload', '/api/reset', '/api/approve'):
+        assert _request(url, path, b'{"question": "cancel all my jobs"}', Origin='https://evil.example')[0] == 403
+    assert _request(url, '/api/docs', Host='evil.example')[0] == 403 and not asked
+    assert _request(url, '/api/ask', b'{"question": "hi"}', Origin=url) == (200, 'fine')
+    assert _request(url, '/api/ask', b'["hi"]')[0] == 400
+    status, text = _request(url, '/api/upload', b'%PDF-1.4 broken', X_Filename='x.pdf')  # the page waited forever
+    assert status == 400 and 'error' in text
+    assert _request(url, '/api/upload', b'x', Content_Length='999999999999', X_Filename='x.md')[0] == 400
+    big = _request(url, '/api/ask', b'x' * 5_000_000)  # refused before it is read: the message must still arrive
+    assert big[0] == 400 and 'too large' in big[1]
+    status, text = _request(url, '/api/ask', b'{"question": "crash"}')
+    assert status == 200 and 'boom' in text  # the stream had started: the error is its last line
+    assert _request(url, '/')[0] == 200
+
+
+def test_closing_the_page_frees_a_waiting_approval(http_server):
+    import time
+    from distillkit import assistant_web as web
+    from distillkit.slurm_live import ClientGone
+    ended = []
+
+    class Slurm:
+        confirm = None
+
+    class Bot:
+        slurm, model, builtin = Slurm(), 'm', False
+
+        def safe_ask(self, question, out):
+            if question == 'second':
+                return out.write('free again')
+            try:
+                self.slurm.confirm('cancel_job', {'job_id': '5'})
+            except ClientGone:
+                ended.append('gone')
+                raise
+    url = http_server(web.make_handler(Bot(), approve_in_page=True))
+    host, port = url.removeprefix('http://').split(':')
+    with socket.create_connection((host, int(port)), timeout=10) as conn:
+        body = b'{"question": "first"}'
+        conn.sendall(b'POST /api/ask HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Length: %d\r\n\r\n' % len(body) + body)
+        received = b''
+        while b'[[approve' not in received:
+            received += conn.recv(4096)
+    t0 = time.monotonic()
+    assert _request(url, '/api/ask', b'{"question": "second"}') == (200, 'free again')  # the lock was held for 10 minutes
+    assert ended == ['gone'] and time.monotonic() - t0 < 8

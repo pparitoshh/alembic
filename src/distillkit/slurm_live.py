@@ -127,6 +127,15 @@ class LoginRequired(Exception):
     """The ssh login to the cluster is not valid: the user has to log in again; the model must not retry."""
 
 
+class ClientGone(Exception):
+    """The browser that asked closed the connection (web page): stop answering."""
+
+
+MAX_JOBS, MAX_LOG_CHARS = 50, 8000  # tool results that still fit in a 16K-token context
+# sinfo's compact node states without usable GPUs: draining (drng), drained, down, reserved, ... and the suffixes
+# * not responding, $ maintenance, % powering down, ! power down pending, ^ rebooting
+_UNUSABLE_NODE = re.compile(r"drain|drng|down|maint|fail|resv|unk|futr|boot|pow_dn|block|npc|[*$%!^]")
+
 _JOB_ID = re.compile(r"^[0-9]+(?:_[0-9]+)?$")
 _TYPES = {"string": str, "integer": int, "boolean": bool}
 # cluster default -> sbatch option (submit_job adds the ones the script does not set itself)
@@ -196,8 +205,10 @@ class SlurmLive:
         if self._runner:
             return self._runner(cmd, stdin)
         try:
-            p = subprocess.run(cmd, input=stdin, capture_output=True, text=True, encoding="utf-8", errors="replace",
-                               timeout=self.timeout)  # cluster output is UTF-8, whatever the local code page
+            # cluster output is UTF-8, whatever the local code page. No stdin means an empty one, never the user's
+            # terminal: ssh read the next question from it (`printf 'q1\nq2\n' | clusterpilot --agent --ssh HOST`)
+            p = subprocess.run(cmd, input=stdin or "", capture_output=True, text=True, encoding="utf-8",
+                               errors="replace", timeout=self.timeout)
         except FileNotFoundError:
             if self.ssh:
                 return 127, "", "ssh: command not found (install an OpenSSH client to reach the cluster)"
@@ -218,8 +229,12 @@ class SlurmLive:
                 "then ask again. ClusterPilot never asks for passwords or codes.")
 
     def check_login(self):
-        """One cheap call before the first question: raises LoginRequired when the login is not valid."""
-        self.run(["true"])
+        """One cheap call before the first question: raises LoginRequired when the login is not valid, and
+        ConnectionError when the login node cannot be reached at all (a wrong name, no network or VPN)."""
+        rc, _, err = self.run(["true"])
+        if rc != 0:
+            reason = (err.strip().splitlines() or [f"exit code {rc}"])[-1]
+            raise ConnectionError(f"cannot run commands on {self.ssh}: {reason}")
 
     def open_connection(self):
         """Open the shared ssh connection in the user's terminal, so that ssh itself asks for the password or code
@@ -276,6 +291,11 @@ class SlurmLive:
             args["job_id"] = pending.group(1)
         if "job_id" in args and not _JOB_ID.match(args["job_id"]):
             return {"error": f"invalid job id {args['job_id']!r}"}
+        if name == "update_job" and (error := _bad_value(args["value"])):
+            return {"error": error, "action": name}
+        if name == "requeue_job" and not self._own_job(args["job_id"], finished=True):
+            return {"error": f"job {args['job_id']} is not one of your jobs, or it finished too long ago for Slurm to "
+                             "requeue it (then submit its script again)", "action": name}
         if name in ("cancel_job", "hold_job", "release_job", "update_job"):  # before asking: is there anything to change?
             rc, out, _ = self.run(["squeue", "--me", "-h", "-j", args["job_id"].split("_")[0], "-o", "%T"])
             if rc != 0 or not out.strip():
@@ -327,7 +347,7 @@ class SlurmLive:
         rc, out, err = self.run(["squeue", "-h", "-j", job_id, "-o", fmt])
         line = out.strip().splitlines()[0] if rc == 0 and out.strip() else ""
         if line:
-            i, name, state, reason, part, nodes, elapsed, limit, nodelist, start = line.split("|")
+            i, name, state, reason, part, nodes, elapsed, limit, nodelist, start = _fields(line, 10)
             job = {"job_id": i, "name": name, "state": state, "partition": part, "nodes": int(nodes or 0),
                    "elapsed": elapsed, "time_limit": limit}
             if state == "PENDING":
@@ -352,7 +372,7 @@ class SlurmLive:
             return {"error": err.strip() or "squeue failed"}
         jobs = []
         for line in out.strip().splitlines():
-            i, name, st, part, elapsed, limit, reason = line.split("|")
+            i, name, st, part, elapsed, limit, reason = _fields(line, 7)
             j = {"job_id": i, "name": name, "state": st, "partition": part, "elapsed": elapsed, "time_limit": limit}
             if st == "PENDING":
                 j["reason"] = reason
@@ -360,6 +380,9 @@ class SlurmLive:
         if not jobs:
             message = f"You have no {state} jobs." if state else "You have no running or pending jobs."
             return {"jobs": jobs, "message": message}
+        if len(jobs) > MAX_JOBS:  # hundreds of jobs would push the question out of the model's context
+            return {"jobs": jobs[:MAX_JOBS], "total_jobs": len(jobs),
+                    "note": f"only the first {MAX_JOBS} of {len(jobs)} jobs are listed; filter by state or partition"}
         return {"jobs": jobs}
 
     def submit_job(self, script, test_only=False):
@@ -394,12 +417,14 @@ class SlurmLive:
             opts += f" {opt}={shlex.quote(str(value))}"
             applied.append(f"{opt}={shlex.quote(str(value))}")
         path = f"{self.workdir.rstrip('/')}/job_{time.strftime('%Y%m%d_%H%M%S')}_{abs(hash(script)) % 10**6:06d}.sh"
-        rc, _, err = self.run(["bash", "-c", f'mkdir -p {self.workdir} && cat > {path}'], stdin=script)
+        workdir, script_file = _quote_path(path.rsplit("/", 1)[0]), _quote_path(path)
+        rc, _, err = self.run(["bash", "-c", f'mkdir -p {workdir} && cat > {script_file}'], stdin=script)
         if rc != 0:
             return {"error": f"could not write the script: {err.strip()}"}
-        workdir = path.rsplit("/", 1)[0]
-        argv = ["bash", "-c", f"cd {workdir} && sbatch --parsable{opts} {'--test-only ' if test_only else ''}{path}"]
+        argv = ["bash", "-c", f"cd {workdir} && sbatch --parsable{opts} {'--test-only ' if test_only else ''}{script_file}"]
         rc, out, err = self.run(argv)
+        if not test_only and self._no_answer(rc):
+            return _unclear("submit_job", err)
         if test_only:  # sbatch --test-only reports on stderr
             msg = (err or out).strip()
             if rc != 0:
@@ -420,6 +445,8 @@ class SlurmLive:
             return {"cancelled": False, "message": f"job {job_id} is not one of your queued or running jobs"}
         before = self.job_status(job_id).get("state", "unknown")
         rc, _, err = self.run(["scancel", job_id])
+        if self._no_answer(rc):
+            return _unclear("cancel_job", err)
         if rc != 0:
             return {"cancelled": False, "message": err.strip() or "scancel failed"}
         return {"cancelled": True, "message": f"Job {job_id} cancelled (was {before})"}
@@ -433,7 +460,13 @@ class SlurmLive:
         rc, out, err = self.run(["tail", "-n", str(tail_lines), path])
         if rc != 0:
             return {"error": err.strip() or f"{path} does not exist (yet)", "file": path}
-        res = {"file": path, "lines": out.splitlines()}
+        # a progress bar rewrites one line with carriage returns: keep what a terminal would show last
+        lines = [line.rstrip("\r").rsplit("\r", 1)[-1] for line in out.removesuffix("\n").split("\n")] if out else []
+        res = {"file": path, "lines": lines}
+        if sum(len(line) + 1 for line in lines) > MAX_LOG_CHARS:
+            text = "\n".join(lines)
+            res = {"file": path, "lines": text[-MAX_LOG_CHARS:].split("\n"),
+                   "truncated": f"only the last {MAX_LOG_CHARS:,} of {len(text):,} characters are shown"}
         if path == self._log_path(job_id, "stdout" if stream == "stderr" else "stderr"):
             res["note"] = "stdout and stderr go to the same file (no separate --error file)"
         return res
@@ -451,7 +484,9 @@ class SlurmLive:
         rc, out, err = self.run(argv)
         if rc != 0:
             return {"error": err.strip() or "sinfo failed"}
-        parts, seen = {}, set()
+        # The model added A100 and Quadro GPUs together when asked for free A100s: give the sums per type. A node that
+        # is in several partitions has its GPUs only once.
+        parts, seen, by_type, counted = {}, set(), {}, set()
         for line in out.splitlines():
             f = line.split()
             if len(f) < 5 or (f[0], f[1]) in seen:
@@ -464,14 +499,17 @@ class SlurmLive:
             p = parts.setdefault(f[1].rstrip("*"), {"partition": f[1].rstrip("*"), "gpu_type": gtype, "gpus_total": 0,
                                                     "gpus_free": 0, "idle_nodes": 0})
             p["gpus_total"] += total
-            if not re.search(r"drain|down|maint|fail|resv", f[4]):
+            usable = not _UNUSABLE_NODE.search(f[4])
+            if usable:
                 p["gpus_free"] += max(0, total - used)
                 p["idle_nodes"] += f[4].startswith("idle")
+            if f[0] not in counted:
+                counted.add(f[0])
+                in_use = _gpus_by_type(f[3])
+                for kind, n in _gpus_by_type(f[2]).items():
+                    by_type[kind] = by_type.get(kind, 0) + (max(0, n - in_use.get(kind, 0)) if usable else 0)
         if partition and not parts:
             return {"error": f"no GPU nodes in partition {partition} (or the partition does not exist)"}
-        by_type = {}  # the model added A100 and Quadro GPUs together when asked for free A100s: give the sums per type
-        for p in parts.values():
-            by_type[p["gpu_type"] or "gpu"] = by_type.get(p["gpu_type"] or "gpu", 0) + p["gpus_free"]
         res = {"partitions": list(parts.values()), "free_gpus_by_type": by_type}
         self._add_your_limits(res)
         return res
@@ -528,22 +566,29 @@ class SlurmLive:
 
     def recent_jobs(self, days=7):
         fields = ["JobID", "JobName", "State", "ExitCode", "Elapsed", "End", "Partition"]
-        rc, out, err = self.run(["sacct", "-X", "-n", "-P", "-S", f"now-{max(1, min(days, 60))}days",
+        days = max(1, min(days, 60))
+        rc, out, err = self.run(["sacct", "-X", "-n", "-P", "-S", f"now-{days}days",
                                  f"--format={','.join(fields)}"])
         if rc != 0:
             return {"error": err.strip() or "sacct failed"}
-        rows = [dict(zip(fields, l.split("|"))) for l in out.strip().splitlines() if l.strip()]
+        rows = [dict(zip(fields, _fields(l, len(fields)))) for l in out.strip().splitlines() if l.strip()]
         # newest first: running jobs (End 'Unknown') on top, then by end time
         rows.sort(key=lambda r: ("9999" if not r["End"][:1].isdigit() else r["End"]), reverse=True)
-        jobs = [{"job_id": r["JobID"], "name": r["JobName"], "state": r["State"].split()[0], "exit_code": r["ExitCode"],
+        jobs = [{"job_id": r["JobID"], "name": r["JobName"], "state": _state(r["State"]), "exit_code": r["ExitCode"],
                  "elapsed": r["Elapsed"], "end": r["End"], "partition": r["Partition"]} for r in rows[:10]]
         return {"jobs": jobs, "days": days} if jobs else {"jobs": [], "note": f"no jobs in the last {days} days"}
 
     # --- own-jobs guard (same as cancel_job) -------------------------------------------------------
-    def _own_job(self, job_id):
-        """True if the job is one of the user's queued or running jobs."""
-        rc, out, _ = self.run(["squeue", "--me", "-h", "-j", job_id.split("_")[0], "-o", "%i"])
+    def _own_job(self, job_id, finished=False):
+        """True if the job is one of the user's queued or running jobs, or with finished=True also one that ended a
+        few minutes ago (Slurm still holds it for MinJobAge, and can requeue it)."""
+        rc, out, _ = self.run(["squeue", "--me", "-h", "-j", job_id.split("_")[0], *(["-t", "all"] if finished else []),
+                               "-o", "%i"])
         return rc == 0 and bool(out.strip())
+
+    def _no_answer(self, rc):
+        """True when a command got no answer (timeout, or the ssh connection broke): it may still have run."""
+        return rc == 124 or bool(self.ssh and rc == 255)
 
     def job_usage(self, job_id):
         fields = ["JobID", "AveCPU", "MaxRSS", "AveRSS", "MaxVMSize"]
@@ -590,11 +635,13 @@ class SlurmLive:
         return res
 
     def update_job(self, job_id, field, value):
-        if re.search(r"[\s|;&><$`()\\]", value) or value.startswith("-"):
-            return {"error": f"invalid value {value!r} (no whitespace or shell characters allowed)"}
+        if error := _bad_value(value):
+            return {"error": error}
         if not self._own_job(job_id):
             return {"updated": False, "message": f"job {job_id} is not one of your queued or running jobs"}
         rc, out, err = self.run(["scontrol", "update", f"JobId={job_id}", f"{field}={value}"])
+        if self._no_answer(rc):
+            return _unclear("update_job", err)
         if rc != 0:
             return {"updated": False, "message": err.strip() or "scontrol update failed"}
         return {"updated": True, "job_id": job_id, "field": field, "value": value}
@@ -609,9 +656,11 @@ class SlurmLive:
         return self._scontrol_act("requeue", job_id)
 
     def _scontrol_act(self, action, job_id):
-        if not self._own_job(job_id):
+        if not self._own_job(job_id, finished=action == "requeue"):
             return {action: False, "message": f"job {job_id} is not one of your queued or running jobs"}
         rc, _, err = self.run(["scontrol", action, job_id])
+        if self._no_answer(rc):
+            return _unclear(f"{action}_job", err)
         past = {"hold": "held", "release": "released", "requeue": "requeued"}[action]
         if rc != 0:
             return {action: False, "message": err.strip() or f"scontrol {action} failed"}
@@ -619,6 +668,10 @@ class SlurmLive:
 
     READONLY_OK = {"squeue", "sinfo", "sacct", "sstat", "sprio", "sshare"}
     _SHELL_METACHARS = re.compile(r"[|;&><$`()\n]")
+    # Options that may come before `show`: flags, or options with their value attached. One that takes the next word
+    # as its value would hide the real command: in `scontrol -M show update JobId=1 ...`, "show" is a cluster name.
+    _BEFORE_SHOW = re.compile(r"-[adFhilnopPQrsv]+|-M.+|--[a-z]+=.*|--(?:all|details|future|local|oneliner|quiet|noheader|"
+                              r"parsable2?|readonly|associations|json|yaml|federation|sibling|verbose)")
 
     def run_readonly_command(self, command):
         if re.search(r"\$\{?USER\b", command) and self.user():  # the only variable allowed: the user's own name
@@ -635,9 +688,9 @@ class SlurmLive:
             argv = shlex.split(command)
         except ValueError as e:
             return {"error": f"refused: cannot parse the command ({e})"}
-        words = [a for a in argv[1:] if not a.startswith("-")]  # `sacctmgr -P show ...`: options may come first
-        if argv[:1] in (["scontrol"], ["sacctmgr"]) and words[:1] == ["show"]:
-            ok = True
+        if argv[:1] in (["scontrol"], ["sacctmgr"]):  # `sacctmgr -P show ...`: options may come first
+            first = next((i for i, a in enumerate(argv) if i and not a.startswith("-")), 0)
+            ok = argv[first] == "show" and all(self._BEFORE_SHOW.fullmatch(a) for a in argv[1:first])
         elif argv and argv[0] in self.READONLY_OK:
             ok = True
         else:
@@ -782,17 +835,22 @@ class SlurmLive:
         if rc != 0:
             return []
         return [{"job_id": i, "name": jname, "user": user, "state": state, "time": elapsed}
-                for i, jname, user, state, elapsed in (l.split("|") for l in out.strip().splitlines())]
+                for i, jname, user, state, elapsed in (_fields(l, 5) for l in out.strip().splitlines())]
 
     def _sacct(self, job_id):
-        fields = "JobID,JobName,State,ExitCode,Partition,Elapsed,Timelimit,NodeList,MaxRSS,TotalCPU,AllocCPUS,AllocTRES"
+        fields = "JobID,JobName,State,ExitCode,Partition,Elapsed,Timelimit,NodeList,MaxRSS,TotalCPU,AllocCPUS,AllocTRES,NTasks"
         rc, out, _ = self.run(["sacct", "-n", "-P", "-j", job_id, f"--format={fields}"])
         if rc != 0 or not out.strip():
             return None
-        rows = [dict(zip(fields.split(","), l.split("|"))) for l in out.strip().splitlines()]
+        names = fields.split(",")
+        rows = [dict(zip(names, _fields(l, len(names)))) for l in out.strip().splitlines()]
         main = next((r for r in rows if r["JobID"] == job_id), rows[0])
-        rss = [_mem_gb(r["MaxRSS"]) for r in rows if r["MaxRSS"]]
-        acct = {"job_id": main["JobID"], "name": main["JobName"], "state": main["State"].split()[0],
+        # MaxRSS is the largest single task of a step. Like seff, count it for every task of the step: 8 tasks of 10 GB
+        # in a 100 GB job looked like 10% used, and the advice was to ask for far less memory.
+        steps = [(_mem_gb(r["MaxRSS"]), int(r["NTasks"]) if r["NTasks"].isdigit() else 1) for r in rows if r["MaxRSS"]]
+        rss = [m for m, _ in steps]
+        used, tasks = max(((m * n, n) for m, n in steps), default=(0, 1))
+        acct = {"job_id": main["JobID"], "name": main["JobName"], "state": _state(main["State"]),
                 "exit_code": main["ExitCode"], "partition": main["Partition"], "elapsed": main["Elapsed"],
                 "time_limit": main["Timelimit"], "node_list": main["NodeList"]}
         if rss:
@@ -801,7 +859,10 @@ class SlurmLive:
         if mem:  # requested vs used, like seff: a job that asked for 120G and used 4G should ask for less
             acct["memory_requested"] = _mem_text(_mem_gb(mem.group(1)))
             if rss and _mem_gb(mem.group(1)):
-                acct["memory_efficiency"] = f"{100 * max(rss) / _mem_gb(mem.group(1)):.0f}%"
+                acct["memory_efficiency"] = f"{100 * used / _mem_gb(mem.group(1)):.0f}%"
+                if tasks > 1:
+                    acct["memory_note"] = (f"max_rss is the largest single task; memory_efficiency counts it for all {tasks} "
+                                           "tasks of the step (an upper estimate, like seff)")
         el, cpu, n = _secs(main["Elapsed"]), _secs(main["TotalCPU"]), int(main["AllocCPUS"] or 0)
         if el and n:
             acct["cpu_efficiency"] = f"{100 * cpu / (el * n):.0f}%"
@@ -816,7 +877,7 @@ class SlurmLive:
     def _log_path(self, job_id, stream):
         key = "StdErr" if stream == "stderr" else "StdOut"
         rc, out, _ = self.run(["scontrol", "show", "job", job_id])
-        if rc == 0 and (m := re.search(rf"\b{key}=(\S+)", out)):
+        if rc == 0 and (m := re.search(rf"\b{key}=(\S.*?)(?=\s+\w+=|\s*$)", out, re.M)):  # a path may hold spaces
             return m.group(1)
         # Finished jobs: sacct keeps the unexpanded --output/--error patterns. An empty StdErr means stderr went to
         # the StdOut file (no --error line); both empty means Slurm's default name in the working directory.
@@ -845,7 +906,8 @@ def _parse_reservations(out):
     out = out.strip()
     if not out or "no reservations in the system" in out.lower():
         return []
-    return [dict(f.split("=", 1) for f in record.split() if "=" in f) for record in out.split("\n\n")]
+    found = [dict(f.split("=", 1) for f in record.split() if "=" in f) for record in out.split("\n\n")]
+    return [f for f in found if "ReservationName" in f]
 
 
 def _pipeline(command):
@@ -878,15 +940,16 @@ def _apply_filters(out, filters):
         nums = [int(x.lstrip("-")) for x in opts if x.lstrip("-").isdigit()]
         if cmd in ("head", "tail") and all(x in ("-n",) or x.lstrip("-").isdigit() for x in opts):
             n = nums[-1] if nums else 10
-            lines = lines[:n] if cmd == "head" else lines[-n:]
-        elif cmd in ("grep", "egrep") and opts and not opts[-1].startswith("-"):
-            flags = re.I if "-i" in opts else 0
-            pattern = opts[-1].replace("\\|", "|")
+            lines = lines[:n] if cmd == "head" else lines[len(lines) - min(n, len(lines)):]
+        elif cmd in ("grep", "egrep") and _GREP_OPTS.fullmatch(" ".join(opts[:-1])) and not opts[-1].startswith("-"):
+            letters = "".join(opts[:-1])  # options may be joined: -iE, -vi
+            flags = re.I if "i" in letters else 0
+            pattern = re.escape(opts[-1]) if "F" in letters else opts[-1].replace("\\|", "|")
             try:
                 rx = re.compile(pattern, flags)
             except re.error:
                 rx = re.compile(re.escape(pattern), flags)
-            keep = "-v" not in opts
+            keep = "v" not in letters
             lines = [l for l in lines if bool(rx.search(l)) == keep]
         elif cmd == "wc" and opts == ["-l"]:
             lines = [str(len(lines))]
@@ -897,10 +960,58 @@ def _apply_filters(out, filters):
     return "\n".join(lines) + ("\n" if lines else ""), note
 
 
+_GREP_OPTS = re.compile(r"(?:-[ivEFGe]+(?: |$))*")  # the options applied here; others (-c, -A 3) are named in the note
+
+
+def _fields(line, n, name=1):
+    """The n '|'-separated fields of one squeue or sacct row. Slurm does not escape a '|' inside a job name (field
+    number `name`), so surplus pieces are joined back into the name."""
+    f = line.split("|")
+    if (extra := len(f) - n) > 0:
+        f[name:name + extra + 1] = ["|".join(f[name:name + extra + 1])]
+    return f + [""] * (n - len(f))
+
+
+def _state(text):
+    """'CANCELLED by 1234' -> 'CANCELLED'."""
+    return (text.split() or ["UNKNOWN"])[0]
+
+
+def _bad_value(value):
+    """An error text when a new job setting holds whitespace or shell characters, else None."""
+    if re.search(r"[\s|;&><$`()\\]", value) or value.startswith("-"):
+        return f"invalid value {value!r} (no whitespace or shell characters allowed)"
+    return None
+
+
+def _quote_path(path):
+    """A path quoted for the shell; a leading ~/ stays outside the quotes so that the shell still expands it."""
+    return "~/" + shlex.quote(path[2:]) if path.startswith("~/") else shlex.quote(path)
+
+
+def _unclear(name, err):
+    """The result of an action whose command never answered: it is not known whether it happened."""
+    return {"error": f"no answer from the cluster ({err.strip() or 'connection lost'}): {name} may or may not have "
+                     "happened. Check with list_queue or recent_jobs before trying it again.",
+            "unclear": True, "action": name}
+
+
+# gpu:4, gpu:a100:4(S:0-1), gpu:(null):2(IDX:0-1): Slurm writes "(null)" for GPUs in use that have no type
+_GPU_COUNT = re.compile(r"gpu(?::(?:\(null\)|([A-Za-z0-9_.-]+)))?:(\d+)")
+
+
+def _gpus_by_type(gres):
+    """'gpu:a100:4(S:0-1),gpu:mig:2' -> {'a100': 4, 'mig': 2}; GPUs without a type count as 'gpu'."""
+    found = {}
+    for m in _GPU_COUNT.finditer(gres or ""):
+        found[m.group(1) or "gpu"] = found.get(m.group(1) or "gpu", 0) + int(m.group(2))
+    return found
+
+
 def _gpus(gres):
     """'gpu:a100:4(S:0-1),...' -> (4, 'a100'); used GRES like 'gpu:a100:2(IDX:0-1)' -> (2, 'a100')."""
     total, gtype = 0, None
-    for m in re.finditer(r"gpu(?::([A-Za-z0-9_.-]+))?:(\d+)", gres or ""):
+    for m in _GPU_COUNT.finditer(gres or ""):
         total += int(m.group(2))
         gtype = gtype or m.group(1)
     return total, gtype
@@ -930,8 +1041,8 @@ def _tres_gpu(text):
 
 
 def _secs(t):
-    """Slurm durations: [D-]HH:MM:SS, MM:SS(.mmm) -> seconds."""
-    if not t or t in ("INVALID", "UNLIMITED"):
+    """Slurm durations: [D-]HH:MM:SS, MM:SS(.mmm) -> seconds; 0 for words such as UNLIMITED or Partition_Limit."""
+    if not re.fullmatch(r"(?:\d+-)?\d+(?::\d+){0,2}(?:\.\d+)?", t or ""):
         return 0
     days, _, rest = t.rpartition("-")
     parts = [float(p) for p in rest.split(":")]
