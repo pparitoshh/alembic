@@ -38,7 +38,10 @@ where noted.
   checkpoints in `train`); `bench` works on macOS.
 - **Slurm scripts (no tests):** the expired hackathon reservation is no longer the default in `slurm/env.sh`, a second
   run of `setup_login.sh` continues after a failed llama.cpp download, and `submit.sh` refuses an unknown stage.
-- **Not checked:** nothing ran on a GPU, a real cluster or with the real model.
+- **Live try on a Mac:** the published 4B 1.3 (Q4_K_M) on llama-server with stand-in Slurm commands: a documentation
+  question, the queue, free GPUs, a refused cancel and an action without approval were handled correctly. Asked about
+  JUPITER, the app showed the "not covered" note, but the model still guessed a partition name.
+- **Not checked:** training on a GPU, a real cluster, and the installation through Ollama.
 
 ### 2026-11-10: Hugging Face: 8B model released, cards updated
 

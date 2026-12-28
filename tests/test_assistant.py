@@ -640,6 +640,7 @@ def test_about_lists_only_what_this_session_can_do():
      "submit_job: not done (scancel: error: Kill job error on job id 5: Access denied)"),
     ({"updated": False, "message": "Requested time limit is invalid"}, "submit_job: not done (Requested time limit is invalid)"),
     ({"hold": False, "message": ""}, "submit_job: not done (the cluster refused it)"),
+    ({"error": "not done: there is no terminal"}, "submit_job: not done (there is no terminal)"),
 ])
 def test_action_status_line(result, line):
     from distillkit.assistant import action_status

@@ -32,9 +32,9 @@ serve the model with vLLM or llama-server and add `--openai http://127.0.0.1:POR
 
 **What the built-in documentation covers:** Slurm in general, LUMI, the CSC systems (Mahti, Puhti, Roihu) and a short
 note on Leonardo. The model was trained on questions from more European systems, but the published search index has no
-pages for them. For a question about another system (JUPITER, MareNostrum 5, MeluXina, Vega, ...) the app says so and
-the model gives the commands that show the limits instead of stating them; add that site's user guide with `--add FILE`
-or in the web page.
+pages for them. For a question about another system (JUPITER, MareNostrum 5, MeluXina, Vega, ...) the app shows a note
+that the answer's site details are not checked. The model is told to give the commands that show them, but it can still
+name a wrong partition: add that site's user guide with `--add FILE` or in the web page.
 
 ### Models and data on Hugging Face
 

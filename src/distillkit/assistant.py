@@ -355,7 +355,8 @@ def action_status(name, result):
     if result.get('unclear'):  # a timeout: neither "done" nor "not done" would be true
         return f"\n[hpc-assistant] {name}: {str(result['error']).strip()}\n"
     if result.get('error'):  # the first line only: an sbatch error can be many lines of stderr
-        return f"\n[hpc-assistant] {name}: not done ({str(result['error']).strip().splitlines()[0][:300]})\n"
+        reason = str(result['error']).strip().splitlines()[0].removeprefix('not done: ')
+        return f"\n[hpc-assistant] {name}: not done ({reason[:300]})\n"
     if result.get('valid'):
         return f"\n[hpc-assistant] {name}: test only, nothing submitted ({result.get('message', '')})\n"
     if any(result.get(key) is False for key in ('submitted', 'cancelled', 'updated', 'hold', 'release', 'requeue')):
