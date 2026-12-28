@@ -21,16 +21,17 @@ from pathlib import Path
 
 from .config import Config
 from .export import _bin
-from .machine import collect
+from .machine import _run, collect
 
 PROMPT = "Write an sbatch script that runs 100 array tasks, at most 10 at a time, each with 1 CPU and 2 GB."
 FOLLOW_UP = "Now give each task 4 CPUs. How do I see which tasks failed?"
 
-# runs one command in a fresh interpreter and prints the peak RSS of that command alone (KiB on Linux)
+# runs one command in a fresh interpreter and prints the peak RSS of that command alone, in KiB (macOS counts bytes)
 _PEAK_RSS = (
     "import resource, subprocess, sys\n"
     "r = subprocess.run(sys.argv[1:], capture_output=True, text=True)\n"
-    "print(r.returncode, resource.getrusage(resource.RUSAGE_CHILDREN).ru_maxrss)\n"
+    "peak = resource.getrusage(resource.RUSAGE_CHILDREN).ru_maxrss\n"
+    "print(r.returncode, peak // 1024 if sys.platform == 'darwin' else peak)\n"
     "sys.stderr.write(r.stderr[-2000:] if r.returncode else '')\n"
 )
 
@@ -38,6 +39,9 @@ _PEAK_RSS = (
 def physical_cores(cpuinfo: str | None = None) -> int:
     """Physical cores (llama.cpp generates fastest with one thread per core, not per hyperthread);
     logical CPUs if /proc/cpuinfo has no core ids."""
+    if cpuinfo is None and sys.platform == "darwin":
+        cores = _run(["sysctl", "-n", "hw.physicalcpu"])
+        return int(cores) if cores.isdigit() else os.cpu_count() or 1
     if cpuinfo is None:
         try:
             cpuinfo = Path("/proc/cpuinfo").read_text()
@@ -121,9 +125,10 @@ def system_load() -> dict:
     """What else the machine was doing: a real laptop is never idle, so results record it."""
     load = os.getloadavg() if hasattr(os, "getloadavg") else (0.0, 0.0, 0.0)
     try:
-        ps = subprocess.run(["ps", "-eo", "pcpu,comm", "--sort=-pcpu"], capture_output=True, text=True, timeout=10).stdout
-        busiest = [" ".join(l.split()) for l in ps.splitlines()[1:6]]
-    except (OSError, subprocess.SubprocessError):
+        ps = subprocess.run(["ps", "-A", "-o", "pcpu=,comm="], capture_output=True, text=True, timeout=10).stdout
+        rows = [l.split(None, 1) for l in ps.splitlines() if len(l.split(None, 1)) == 2]  # sorted here: macOS has no --sort
+        busiest = [f"{cpu} {Path(name.strip()).name}" for cpu, name in sorted(rows, key=lambda r: -float(r[0].replace(",", ".")))[:5]]
+    except (OSError, ValueError, subprocess.SubprocessError):
         busiest = []
     return {"loadavg_1m": round(load[0], 2), "busiest": busiest}
 

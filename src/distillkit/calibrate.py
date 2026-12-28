@@ -46,6 +46,8 @@ def run(cfg: Config) -> dict:
     if not cfg.eval.calibration_file:
         raise SystemExit("[calibrate] set eval.calibration_file")
     rows = read_jsonl(cfg.eval.calibration_file)
+    if not rows:
+        raise SystemExit(f"[calibrate] no pairs in {cfg.eval.calibration_file}")
     t = Teacher(cfg.judge, name="judge")
     jobs = [(r, a, b) for r in rows for a, b in ((r["answer_a"], r["answer_b"]), (r["answer_b"], r["answer_a"]))]
     out = t.map(lambda j: judge(t, *j), jobs)

@@ -14,7 +14,7 @@ from concurrent.futures import ThreadPoolExecutor, as_completed
 from pathlib import Path
 
 from .config import Config
-from .io import read_jsonl, write_jsonl
+from .io import JsonlAppender, read_jsonl, write_jsonl
 from .support import request_review, source_for_record
 
 
@@ -34,7 +34,8 @@ def reviews_path(cfg: Config) -> Path:
 def run(cfg: Config, reviewer=None) -> Path:
     out = reviews_path(cfg)
     rows = read_jsonl(cfg.run_dir / "generated.jsonl")
-    existing = read_jsonl(out) if out.exists() else []
+    writer = JsonlAppender(out)
+    existing = writer.existing()  # also drops a line cut off when the previous job was killed
     parsed = [r for r in existing if r.get("review") is not None]
     if len(parsed) < len(existing):  # malformed (e.g. truncated) reviews are redone, not kept as final
         write_jsonl(out, parsed)
@@ -73,9 +74,9 @@ def run(cfg: Config, reviewer=None) -> Path:
         from .teacher import Teacher
         reviewer = Teacher(cfg.judge, name="reviewer")
     protocol = cfg.verify.grounding_review_protocol
-    out.parent.mkdir(parents=True, exist_ok=True)
+    out.touch()  # no rows to review is an empty file, not a missing one
     failed = 0
-    with ThreadPoolExecutor(cfg.judge.concurrency) as pool, out.open("a") as f:
+    with ThreadPoolExecutor(cfg.judge.concurrency) as pool:
         futures = [pool.submit(request_review, reviewer, r, src, protocol=protocol,
                                **({"temperature": REDO_TEMPERATURE, "attempt": 2} if r["id"] in gap_ids else {}))
                    for r, src in todo]
@@ -86,7 +87,6 @@ def run(cfg: Config, reviewer=None) -> Path:
                 failed += 1
                 print(f"[review] request failed: {exc!r}")
                 continue
-            f.write(json.dumps(report, ensure_ascii=False) + "\n")
-            f.flush()
+            writer.append(report)
     print(f"[review] wrote {len(todo) - failed} reviews ({failed} failed, retried on rerun) -> {out}")
     return out

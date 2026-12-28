@@ -72,8 +72,17 @@ def inputs_fingerprint(cfg: Config, examples: list[dict]) -> str:
     return hashlib.sha256(blob.encode()).hexdigest()
 
 
+def _complete(checkpoint: Path) -> bool:
+    """The Trainer writes trainer_state.json last: a checkpoint without a readable one was cut off by a kill."""
+    try:
+        json.loads((checkpoint / "trainer_state.json").read_text())
+        return True
+    except (OSError, ValueError):
+        return False
+
+
 def resume_checkpoint(ckpt_dir: Path, fingerprint: str) -> str | None:
-    """Newest checkpoint-<step> in ckpt_dir to resume from, after checking it belongs to these inputs."""
+    """Newest complete checkpoint-<step> in ckpt_dir to resume from, after checking it belongs to these inputs."""
     stamp = ckpt_dir / "inputs.sha256"
     found = sorted((d for d in ckpt_dir.glob("checkpoint-*") if d.name.split("-")[-1].isdigit()),
                    key=lambda d: int(d.name.split("-")[-1]))
@@ -84,7 +93,10 @@ def resume_checkpoint(ckpt_dir: Path, fingerprint: str) -> str | None:
     if not stamp.exists() or stamp.read_text().strip() != fingerprint:
         raise ValueError(f"{ckpt_dir} holds checkpoints from other training data or settings; "
                          "use a new run_dir or delete the checkpoints")
-    return str(found[-1])
+    complete = [d for d in found if _complete(d)]
+    if len(complete) < len(found):
+        print(f"[train] ignoring checkpoints cut off by a kill: {', '.join(d.name for d in found if d not in complete)}")
+    return str(complete[-1]) if complete else None
 
 
 def split_by_document(rows: list[dict], examples: list[dict], fraction: float, seed: int) -> tuple[list[dict], list[dict]]:

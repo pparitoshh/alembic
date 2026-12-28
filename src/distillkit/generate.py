@@ -547,6 +547,8 @@ def run(cfg: Config) -> Path:
 
     out = JsonlAppender(run_dir / "generated.jsonl")
     lp_out = JsonlAppender(run_dir / "teacher_logprobs.jsonl.gz") if cfg.teacher.top_logprobs else None
+    if lp_out:  # a gzip member cut off by a kill would make every row appended after it unreadable
+        lp_out.repair()
     done_a = {r["id"] for r in out.existing()}
     answer_jobs = [(q, k) for q in questions for k in range(gcfg.answers_per_question) if f"{q['id']}/s{k}" not in done_a]
     print(f"[generate] {gcfg.answers_per_question} answers per question; {len(answer_jobs)} to go")

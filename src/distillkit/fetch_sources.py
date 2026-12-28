@@ -94,6 +94,7 @@ def roff_to_markdown(text: str) -> str:
 class _HTML(HTMLParser):
     BLOCK = {"p", "div", "section", "article", "ul", "ol", "table", "tr", "blockquote", "dl", "br", "hr"}
     SKIP = {"script", "style", "nav", "header", "footer", "svg", "button", "form"}
+    VOID = {"area", "base", "br", "col", "embed", "hr", "img", "input", "link", "meta", "source", "track", "wbr"}
 
     def __init__(self, main_only: bool):
         super().__init__(convert_charrefs=True)
@@ -105,7 +106,7 @@ class _HTML(HTMLParser):
     def handle_starttag(self, tag, attrs):
         a = dict(attrs)
         if self.depth_main:
-            self.depth_main += 1
+            self.depth_main += tag not in self.VOID  # <br> and <img> never close: counting them kept <main> open
         elif self.main_only and (tag == "main" or a.get("role") == "main"):
             self.depth_main = 1
         if tag in self.SKIP:
@@ -140,7 +141,7 @@ class _HTML(HTMLParser):
                 self.parts.append("\n\n")
         if tag in self.SKIP and self.skip:
             self.skip -= 1
-        if self.depth_main:
+        if self.depth_main and tag not in self.VOID:
             self.depth_main -= 1
 
     def handle_startendtag(self, tag, attrs):

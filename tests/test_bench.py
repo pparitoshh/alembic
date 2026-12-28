@@ -154,3 +154,17 @@ def test_chat_summary_and_table():
     assert models[0]["chat"]["ttft_followup_s"] == 1.5 and models[0]["chat"]["ttft_followup_s_max"] == 2.0
     md = markdown({"cpu": "i7", "threads": 6, "build": "b", "num_ctx": 8192, "depths": [0], "models": models})
     assert "| Q4_K_M | 1500 | 30.0 | 40 | 1.5 (2.0) | 8.0 |" in md
+
+
+def test_peak_memory_is_in_kib_on_this_system():
+    import subprocess
+    import sys
+
+    from distillkit import bench
+    r = subprocess.run([sys.executable, "-c", bench._PEAK_RSS, sys.executable, "-c", "x = bytearray(100 * 2**20)"],
+                       capture_output=True, text=True, check=True)
+    assert 90 < int(r.stdout.split()[1]) / 1024 < 400  # macOS counts bytes: this was 1,024 times too large
+
+
+def test_system_load_names_the_busiest_programs():
+    assert system_load()["busiest"]  # empty on macOS, whose ps has no --sort

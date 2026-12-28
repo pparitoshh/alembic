@@ -35,6 +35,9 @@ class MemoryAppender:
     def existing(self):
         return copy.deepcopy(self.storage.get(str(self.path), []))
 
+    def repair(self):
+        pass
+
     def append(self, row):
         self.storage.setdefault(str(self.path), []).append(copy.deepcopy(row))
 
